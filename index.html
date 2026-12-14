@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow, noarchive">
+    <title>Catalog</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23008f4c'/%3E%3Cpath d='M9 10h14v13H9z' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linejoin='round'/%3E%3Cpath d='M9 15h14M14 10v13' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <section id="hc-lock-screen" class="hc-lock-screen" aria-label="Проверка доступа">
+        <div class="hc-lock-card">
+            <div class="hc-lock-icon" aria-hidden="true">
+                <svg class="hc-icon hc-icon-lg" viewBox="0 0 24 24">
+                    <rect x="4" y="11" width="16" height="10" rx="2.5"></rect>
+                    <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+                </svg>
+            </div>
+            <h1 class="hc-lock-title">Доступ ограничен</h1>
+            <p class="hc-lock-sub">Открой страницу через рабочую кнопку или введи ключ доступа:</p>
+            <form id="hc-lock-form" class="hc-lock-form">
+                <input
+                    id="hc-lock-input"
+                    class="hc-lock-input"
+                    type="password"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="Ключ доступа..."
+                    aria-label="Ключ доступа"
+                >
+                <button id="hc-lock-submit" type="submit" class="hc-btn hc-btn-primary">Открыть</button>
+            </form>
+            <p id="hc-lock-error" class="hc-lock-error" role="alert" hidden></p>
+        </div>
+    </section>
+
+    <div id="hc-app-shell" class="hc-shell" hidden>
+        <header class="hc-header">
+            <div class="hc-header-left">
+                <a id="hc-back-link" class="hc-btn hc-btn-back" href="#">
+                    <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M15 18l-6-6 6-6"></path>
+                    </svg>
+                    <span id="hc-back-label">Назад</span>
+                </a>
+                <div class="hc-brand">
+                    <div class="hc-brand-badge" aria-hidden="true">
+                        <svg class="hc-icon hc-icon-lg" viewBox="0 0 24 24">
+                            <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+                            <path d="M3 10h18M10 4v16"></path>
+                        </svg>
+                    </div>
+                    <div class="hc-brand-text">
+                        <h1 id="hc-title" class="hc-title">Каталог</h1>
+                        <p id="hc-subtitle" class="hc-subtitle"></p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="hc-header-actions">
+                <span id="hc-source-badge" class="hc-source-pill" title="Текущий источник данных">Встроенная база</span>
+                <button id="hc-refresh-btn" type="button" class="hc-btn hc-btn-ghost" title="Обновить данные">
+                    <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+                        <path d="M21 3v6h-6"></path>
+                    </svg>
+                    <span class="hc-btn-label">Обновить</span>
+                </button>
+                <button id="hc-theme-btn" type="button" class="hc-btn hc-btn-icon" title="Переключить тему оформления" aria-label="Переключить тему оформления">
+                    <svg id="hc-theme-icon-sun" class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="12" cy="12" r="4"></circle>
+                        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+                    </svg>
+                    <svg id="hc-theme-icon-moon" class="hc-icon" viewBox="0 0 24 24" aria-hidden="true" hidden>
+                        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                    </svg>
+                </button>
+            </div>
+        </header>
+
+        <section class="hc-controls" aria-label="Поиск и фильтры каталога">
+            <div class="hc-search-row">
+                <div class="hc-search-wrap">
+                    <svg class="hc-search-icon hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="11" cy="11" r="7"></circle>
+                        <path d="M21 21l-4.35-4.35"></path>
+                    </svg>
+                    <input
+                        id="hc-search-input"
+                        class="hc-search-input"
+                        type="search"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="Поиск по названию, артикулу, подсказке (нажми / для быстрого ввода)..."
+                        aria-label="Поиск позиций по каталогу"
+                    >
+                    <kbd class="hc-search-kbd" aria-hidden="true">/</kbd>
+                    <button id="hc-search-clear" type="button" class="hc-search-clear" title="Очистить поиск" aria-label="Очистить поиск" hidden>
+                        <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M18 6L6 18M6 6l12 12"></path>
+                        </svg>
+                    </button>
+                </div>
+                <div id="hc-match-counter" class="hc-match-counter" aria-live="polite">Показано: 0</div>
+            </div>
+
+            <div id="hc-cat-tabs" class="hc-cat-tabs" role="tablist" aria-label="Категории"></div>
+            <div id="hc-sub-chips" class="hc-sub-chips" aria-label="Подгруппы"></div>
+        </section>
+
+        <main id="hc-catalog-main" class="hc-main" aria-live="polite"></main>
+    </div>
+
+    <footer id="hc-selection-bar" class="hc-dock" aria-label="Выбранные позиции" hidden>
+        <div class="hc-dock-inner">
+            <div class="hc-dock-left">
+                <button id="hc-open-list-btn" type="button" class="hc-btn hc-btn-secondary">
+                    <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"></path>
+                    </svg>
+                    <span>Список</span>
+                    <span id="hc-selected-count" class="hc-count-badge">0</span>
+                </button>
+                <span id="hc-dock-summary" class="hc-dock-summary">Выбери позиции кнопкой + или кликни по артикулу, чтобы скопировать</span>
+            </div>
+            <div class="hc-dock-actions">
+                <button id="hc-copy-tab-btn" type="button" class="hc-btn hc-btn-primary" disabled>
+                    <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                    </svg>
+                    <span>Копировать списком</span>
+                </button>
+                <button id="hc-copy-sku-btn" type="button" class="hc-btn hc-btn-secondary" disabled>Только артикулы</button>
+                <button id="hc-clear-list-btn" type="button" class="hc-btn hc-btn-ghost" title="Очистить весь список" aria-label="Очистить весь список" disabled>
+                    <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"></path>
+                    </svg>
+                </button>
+            </div>
+        </div>
+    </footer>
+
+    <div id="hc-list-modal" class="hc-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="hc-list-modal-title" hidden>
+        <div class="hc-modal-card hc-modal-list">
+            <div class="hc-modal-header">
+                <div>
+                    <h2 id="hc-list-modal-title" class="hc-modal-title">Выбранные позиции</h2>
+                    <p class="hc-modal-sub">Скопируй столбиком для сметы или корзины</p>
+                </div>
+                <button id="hc-list-close-btn" type="button" class="hc-btn hc-btn-icon" aria-label="Закрыть окно списка">
+                    <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M18 6L6 18M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+            <div id="hc-list-modal-body" class="hc-modal-body"></div>
+            <div class="hc-modal-footer">
+                <button id="hc-modal-clear-btn" type="button" class="hc-btn hc-btn-ghost">Очистить</button>
+                <div class="hc-modal-footer-right">
+                    <button id="hc-modal-copy-sku-btn" type="button" class="hc-btn hc-btn-secondary">Только артикулы</button>
+                    <button id="hc-modal-copy-tab-btn" type="button" class="hc-btn hc-btn-primary">Копировать Арт. + кол-во</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="hc-lightbox-modal" class="hc-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="hc-lightbox-title" hidden>
+        <div class="hc-modal-card hc-modal-lightbox">
+            <div class="hc-modal-header">
+                <div class="hc-lightbox-head-text">
+                    <span id="hc-lightbox-sub" class="hc-lightbox-sub"></span>
+                    <h2 id="hc-lightbox-title" class="hc-modal-title">Позиция</h2>
+                </div>
+                <button id="hc-lightbox-close-btn" type="button" class="hc-btn hc-btn-icon" aria-label="Закрыть фото">
+                    <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M18 6L6 18M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+            <div class="hc-lightbox-stage">
+                <img id="hc-lightbox-img" class="hc-lightbox-img" alt="">
+            </div>
+            <p id="hc-lightbox-note" class="hc-lightbox-note"></p>
+            <div class="hc-modal-footer">
+                <button id="hc-lightbox-sku-btn" type="button" class="hc-sku-btn hc-sku-btn-lg" title="Кликни, чтобы скопировать артикул"></button>
+                <div class="hc-modal-footer-right">
+                    <a id="hc-lightbox-ext-link" class="hc-btn hc-btn-secondary" target="_blank" rel="noopener noreferrer">Открыть карточку</a>
+                    <button id="hc-lightbox-add-btn" type="button" class="hc-btn hc-btn-primary">+ В список</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="hc-setup-modal" class="hc-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="hc-setup-title" hidden>
+        <div class="hc-modal-card hc-modal-setup">
+            <div class="hc-modal-header">
+                <div>
+                    <h2 id="hc-setup-title" class="hc-modal-title">Подключение таблицы</h2>
+                    <p class="hc-modal-sub">Скрытый мастер настройки: проверь ссылку и забери зашифрованные настройки для сайта</p>
+                </div>
+                <button id="hc-setup-close-btn" type="button" class="hc-btn hc-btn-icon" aria-label="Закрыть мастер подключения">
+                    <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M18 6L6 18M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+            <div class="hc-modal-body">
+                <div class="hc-setup-field">
+                    <label for="hc-setup-url-input" class="hc-setup-label">Ссылка на таблицу Google (опубликованный CSV или адрес таблицы)</label>
+                    <div class="hc-setup-input-row">
+                        <input
+                            id="hc-setup-url-input"
+                            class="hc-setup-input"
+                            type="url"
+                            autocomplete="off"
+                            spellcheck="false"
+                            placeholder="https://docs.google.com/spreadsheets/d/e/.../pub?output=csv"
+                        >
+                        <button id="hc-setup-test-btn" type="button" class="hc-btn hc-btn-primary">Проверить таблицу</button>
+                    </div>
+                    <p class="hc-setup-hint">В Google Таблице открой: Файл -> Поделиться -> Опубликовать в интернете -> Значения, разделённые запятыми (.csv).</p>
+                </div>
+
+                <div id="hc-setup-status" class="hc-setup-status" hidden></div>
+
+                <div id="hc-setup-result" class="hc-setup-result" hidden>
+                    <div class="hc-setup-field">
+                        <span class="hc-setup-label">1. Зашифрованная строчка для config.js (безопасно для GitHub)</span>
+                        <div class="hc-setup-code-row">
+                            <code id="hc-setup-config-line" class="hc-setup-code"></code>
+                            <button id="hc-setup-copy-config-btn" type="button" class="hc-btn hc-btn-secondary">Копировать</button>
+                        </div>
+                    </div>
+                    <div class="hc-setup-field">
+                        <span class="hc-setup-label">2. Готовая ссылка для кнопки (с ключом и зашифрованной таблицей)</span>
+                        <div class="hc-setup-code-row">
+                            <code id="hc-setup-direct-link" class="hc-setup-code"></code>
+                            <button id="hc-setup-copy-link-btn" type="button" class="hc-btn hc-btn-secondary">Копировать</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="hc-modal-footer">
+                <span class="hc-modal-sub">Видно только при добавлении ?setup=1 к адресу</span>
+                <div class="hc-modal-footer-right">
+                    <button id="hc-setup-apply-btn" type="button" class="hc-btn hc-btn-primary" disabled>Применить на этой странице</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="hc-toast-region" class="hc-toast-region" aria-live="polite" aria-atomic="true"></div>
+
+    <script src="config.js"></script>
+    <script src="protected_data.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>
