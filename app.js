@@ -727,10 +727,11 @@
 
     const Core = root.HranenieCatalogCore;
     const SVG_NS = 'http://www.w3.org/2000/svg';
-    const THEME_STORAGE_KEY = 'hranenie_catalog_theme_v1';
-    const SELECTION_STORAGE_KEY = 'hranenie_catalog_selection_v1';
-    const CSV_CACHE_STORAGE_KEY = 'hranenie_catalog_csv_cache_v1';
+    const THEME_STORAGE_KEY = 'hc_catalog_theme_v1';
+    const SELECTION_STORAGE_KEY = 'hc_catalog_selection_v1';
+    const CSV_CACHE_STORAGE_KEY = 'hc_catalog_csv_cache_v1';
     const ACCESS_KEY_STORAGE_KEY = 'hc_access_key_v1';
+    const ECSV_STORAGE_KEY = 'hc_ecsv_v1';
 
     function createSvgEl(tag, attrs) {
         const el = document.createElementNS(SVG_NS, tag);
@@ -1014,6 +1015,9 @@
             try {
                 const rawDec = await Core.decryptString(urlParams.ecsv, accessKey, root.crypto.subtle);
                 decryptedUrlCsv = Core.normalizeSheetCsvUrl(rawDec, { allowAnyHttps: false });
+                if (decryptedUrlCsv) {
+                    safeStorageSet(root.localStorage, ECSV_STORAGE_KEY, urlParams.ecsv);
+                }
             } catch (err) {
                 decryptedUrlCsv = '';
             }
@@ -1029,9 +1033,21 @@
             }
         }
 
+        let decryptedSavedCsv = '';
+        const savedEcsvToken = safeStorageGet(root.localStorage, ECSV_STORAGE_KEY);
+        if (savedEcsvToken) {
+            try {
+                const rawSavedDec = await Core.decryptString(savedEcsvToken, accessKey, root.crypto.subtle);
+                decryptedSavedCsv = Core.normalizeSheetCsvUrl(rawSavedDec, { allowAnyHttps: false });
+            } catch (err) {
+                decryptedSavedCsv = '';
+                safeStorageSet(root.localStorage, ECSV_STORAGE_KEY, '');
+            }
+        }
+
         const plainUrlCsv = Core.normalizeSheetCsvUrl(urlParams.csv || '', { allowAnyHttps: false });
         const plainCfgCsv = Core.normalizeSheetCsvUrl(cfg.GOOGLE_SHEET_CSV_URL || '', { allowAnyHttps: true });
-        const effectiveCsvUrl = decryptedUrlCsv || decryptedCfgCsv || plainUrlCsv || plainCfgCsv;
+        let effectiveCsvUrl = decryptedUrlCsv || decryptedCfgCsv || decryptedSavedCsv || plainUrlCsv || plainCfgCsv;
         const setupParam = urlParams.setup;
 
         const baseCatalog = Core.buildCatalogModel(fallbackRaw.items, manifest, fallbackRaw.categories);
@@ -1649,7 +1665,13 @@
             dom.setupConfigLine.textContent = out.configSnippet;
             dom.setupDirectLink.textContent = out.directUrl;
             dom.setupResult.hidden = false;
-            return out;
+            return {
+                csvUrl: out.csvUrl,
+                configSnippet: out.configSnippet,
+                directUrl: out.directUrl,
+                shortDirectUrl: out.shortDirectUrl,
+                encToken
+            };
         }
 
         function openSetupModal() {
@@ -1704,6 +1726,7 @@
                     }
                     state.verifiedSetup = {
                         csvUrl: out.csvUrl,
+                        encToken: out.encToken || '',
                         csvText,
                         count: parsed.items.length,
                         cats: parsed.categories.length
@@ -1935,8 +1958,18 @@
         });
         dom.setupApplyBtn.addEventListener('click', () => {
             if (!state.verifiedSetup) return;
-            const label = 'Google Таблица · ' + formatClockTime(Date.now());
+            const now = Date.now();
+            const label = 'Google Таблица · ' + formatClockTime(now);
             if (applyCsvText(state.verifiedSetup.csvText, label)) {
+                effectiveCsvUrl = state.verifiedSetup.csvUrl;
+                if (state.verifiedSetup.encToken) {
+                    safeStorageSet(root.localStorage, ECSV_STORAGE_KEY, state.verifiedSetup.encToken);
+                }
+                safeStorageSet(root.localStorage, CSV_CACHE_STORAGE_KEY, JSON.stringify({
+                    url: effectiveCsvUrl,
+                    fetchedAt: now,
+                    csvText: state.verifiedSetup.csvText
+                }));
                 closeSetupModal();
                 showToast('Таблица применена (' + state.verifiedSetup.count + ' поз.)');
             }
