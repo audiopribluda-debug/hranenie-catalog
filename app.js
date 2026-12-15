@@ -257,6 +257,7 @@
             step: -1,
             image: -1,
             tags: -1,
+            service: -1,
             hide: -1,
             hideMode: 'hide'
         };
@@ -282,6 +283,8 @@
                 map.image = idx;
             } else if (map.tags === -1 && /^(теги|ключев|поиск|tags)/.test(h)) {
                 map.tags = idx;
+            } else if (map.service === -1 && /^(услуг|монтаж|service)/.test(h)) {
+                map.service = idx;
             } else if (map.hide === -1 && /^(скрыт|hidden)/.test(h)) {
                 map.hide = idx;
                 map.hideMode = 'hide';
@@ -321,6 +324,7 @@
         const categories = [];
         const items = [];
         const itemsBySku = Object.create(null);
+        const seenCardKeys = Object.create(null);
 
         if (Array.isArray(explicitCategories)) {
             explicitCategories.forEach((cat) => {
@@ -343,7 +347,6 @@
             const skuMatch = String(it.sku || '').match(/\b(\d{8})\b/);
             if (!skuMatch) return;
             const sku = skuMatch[1];
-            if (itemsBySku[sku]) return;
 
             const name = cleanText(it.name);
             if (!name) return;
@@ -360,6 +363,11 @@
                 categories.push(entry);
             }
 
+            const sub = cleanText(it.sub) || 'Общее';
+            const cardKey = catId + '::' + sub + '::' + sku;
+            if (seenCardKeys[cardKey]) return;
+            seenCardKeys[cardKey] = true;
+
             const unit = cleanText(it.unit) || 'шт.';
             const stepInfo = parseStepValue(it.step, unit);
             const isWeight = Boolean(it.isWeight) || stepInfo.isWeight;
@@ -368,9 +376,12 @@
                 ? Number(it.defaultQty)
                 : (isWeight ? 1 : 1);
 
-            const sub = cleanText(it.sub) || 'Общее';
             const note = cleanText(it.note);
             const tags = cleanText(it.tags);
+            const rawSrvList = Array.isArray(it.services)
+                ? it.services
+                : (typeof it.services === 'string' && it.services.trim() ? it.services.split(/\s*\|\s*/) : []);
+            const services = rawSrvList.map((s) => cleanText(s)).filter(Boolean);
             const explicitImg = sanitizeImageUrl(it.imageUrl);
             const fallbackImg = sanitizeImageUrl(manifest[sku] || '');
             const imageUrl = explicitImg || fallbackImg;
@@ -387,12 +398,13 @@
                 defaultQty,
                 isWeight,
                 tags,
+                services,
                 imageUrl,
-                searchHaystack: [sku, name, note, catMap[catId].title, sub, tags].join(' ').toLowerCase()
+                searchHaystack: [sku, name, note, catMap[catId].title, sub, tags, services.join(' ')].join(' ').toLowerCase()
             };
 
             items.push(normalizedItem);
-            itemsBySku[sku] = normalizedItem;
+            if (!itemsBySku[sku]) itemsBySku[sku] = normalizedItem;
         });
 
         return {
@@ -436,6 +448,7 @@
             const stepInfo = parseStepValue(col.step !== -1 ? cells[col.step] : '', unit);
             const rawImg = col.image !== -1 ? cleanText(cells[col.image]) : '';
             const tags = col.tags !== -1 ? cleanText(cells[col.tags]) : '';
+            const services = col.service !== -1 ? cleanText(cells[col.service]) : '';
 
             parsedItems.push({
                 sku: skuMatch[1],
@@ -449,6 +462,7 @@
                 defaultQty: 1,
                 isWeight: stepInfo.isWeight,
                 tags,
+                services,
                 imageUrl: rawImg
             });
         }
@@ -467,19 +481,40 @@
         const isSearchMode = tokens.length > 0;
 
         const catCounts = Object.create(null);
-        catCounts.all = items.length;
+        const allSeen = new Set();
+        const catSeen = Object.create(null);
         categories.forEach((c) => {
             catCounts[c.id] = 0;
+            catSeen[c.id] = new Set();
         });
         items.forEach((it) => {
-            catCounts[it.cat] = (catCounts[it.cat] || 0) + 1;
+            allSeen.add(it.sku);
+            if (!catSeen[it.cat]) catSeen[it.cat] = new Set();
+            catSeen[it.cat].add(it.sku);
+        });
+        catCounts.all = allSeen.size;
+        Object.keys(catSeen).forEach((cid) => {
+            catCounts[cid] = catSeen[cid].size;
         });
 
         let pool = items;
         if (isSearchMode) {
-            pool = items.filter((it) => tokens.every((tk) => it.searchHaystack.indexOf(tk) !== -1));
+            const seenSearchSkus = new Set();
+            pool = items.filter((it) => {
+                if (!tokens.every((tk) => it.searchHaystack.indexOf(tk) !== -1)) return false;
+                if (seenSearchSkus.has(it.sku)) return false;
+                seenSearchSkus.add(it.sku);
+                return true;
+            });
         } else if (activeCategory !== 'all') {
             pool = items.filter((it) => it.cat === activeCategory);
+        } else {
+            const seenAllSkus = new Set();
+            pool = items.filter((it) => {
+                if (seenAllSkus.has(it.sku)) return false;
+                seenAllSkus.add(it.sku);
+                return true;
+            });
         }
 
         const subgroupSet = new Set();
@@ -505,6 +540,7 @@
 
         const sections = sectionOrder.map((title) => ({
             title,
+            isKit: !isSearchMode && activeCategory !== 'all' && /^комплект(?:\s|$)/i.test(title),
             items: sectionBuckets[title]
         }));
 
@@ -1246,6 +1282,13 @@
                 body.appendChild(noteEl);
             }
 
+            if (Array.isArray(item.services) && item.services.length > 0) {
+                const srvEl = document.createElement('div');
+                srvEl.className = 'hc-service-pill';
+                srvEl.textContent = 'Услуга: ' + item.services.join(' / ');
+                body.appendChild(srvEl);
+            }
+
             const metaRow = document.createElement('div');
             metaRow.className = 'hc-card-meta-row';
 
@@ -1287,13 +1330,14 @@
             const item = state.catalog.itemsBySku[sku];
             if (!item) return;
             const qty = Number(state.selected[sku]) || 0;
-            const card = dom.main.querySelector('.hc-card[data-sku="' + sku + '"]');
-            if (!card) return;
-            card.classList.toggle('is-selected', qty > 0);
-            const oldActions = card.querySelector('.hc-card-actions');
-            if (oldActions && oldActions.parentNode) {
-                oldActions.parentNode.replaceChild(createActionsControl(item, qty), oldActions);
-            }
+            const cards = dom.main.querySelectorAll('.hc-card[data-sku="' + sku + '"]');
+            cards.forEach((card) => {
+                card.classList.toggle('is-selected', qty > 0);
+                const oldActions = card.querySelector('.hc-card-actions');
+                if (oldActions && oldActions.parentNode) {
+                    oldActions.parentNode.replaceChild(createActionsControl(item, qty), oldActions);
+                }
+            });
         }
 
         function renderDock() {
@@ -1496,12 +1540,48 @@
                 h2.className = 'hc-section-title';
                 h2.textContent = sec.title;
 
+                const rightWrap = document.createElement('div');
+                rightWrap.className = 'hc-section-right';
+
                 const cnt = document.createElement('span');
                 cnt.className = 'hc-section-count';
                 cnt.textContent = sec.items.length + ' поз.';
+                rightWrap.appendChild(cnt);
+
+                if (sec.isKit && sec.items.length > 0) {
+                    const kitBtn = document.createElement('button');
+                    kitBtn.type = 'button';
+                    const syncKitLabel = () => {
+                        const allAdded = sec.items.every((it) => (Number(state.selected[it.sku]) || 0) > 0);
+                        kitBtn.className = 'hc-kit-btn' + (allAdded ? ' is-added' : '');
+                        kitBtn.textContent = allAdded ? '✓ В комплекте' : '+ Весь комплект';
+                        kitBtn.title = allAdded ? 'Убрать весь комплект из списка' : 'Добавить весь комплект целиком в список';
+                    };
+                    syncKitLabel();
+                    kitBtn.addEventListener('click', () => {
+                        const allAdded = sec.items.every((it) => (Number(state.selected[it.sku]) || 0) > 0);
+                        if (allAdded) {
+                            sec.items.forEach((it) => {
+                                delete state.selected[it.sku];
+                            });
+                        } else {
+                            sec.items.forEach((it) => {
+                                if (!((Number(state.selected[it.sku]) || 0) > 0)) {
+                                    state.selected[it.sku] = it.defaultQty || 1;
+                                }
+                            });
+                            showToast('Комплект добавлен в список (' + sec.items.length + ' поз.)');
+                        }
+                        persistSelection();
+                        sec.items.forEach((it) => updateCardSelectionState(it.sku));
+                        renderDock();
+                        syncKitLabel();
+                    });
+                    rightWrap.appendChild(kitBtn);
+                }
 
                 head.appendChild(h2);
-                head.appendChild(cnt);
+                head.appendChild(rightWrap);
                 sectionEl.appendChild(head);
 
                 const grid = document.createElement('div');
