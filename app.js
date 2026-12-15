@@ -39,6 +39,7 @@
 
     const HIDE_VALUES = new Set(['да', '1', 'true', 'скрыть', 'hidden', 'архив', 'выведен', 'x', '+']);
     const INACTIVE_STATUS_VALUES = new Set(['нет', '0', 'false', 'скрыть', 'скрыто', 'архив', 'выведен', 'hidden']);
+    const FAVORITES_CAT_ID = '__favorites__';
 
     function cleanText(value) {
         if (value === null || value === undefined) return '';
@@ -479,9 +480,19 @@
         const query = cleanText(opts.query).toLowerCase();
         const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
         const isSearchMode = tokens.length > 0;
+        const isFavCat = activeCategory === FAVORITES_CAT_ID;
+        const searchInScope = Boolean(opts.searchInScope);
+        const isScopedSearch = Boolean(isSearchMode && searchInScope && activeCategory !== 'all');
+        const favSet = new Set();
+        if (opts.favoriteSkus instanceof Set) {
+            opts.favoriteSkus.forEach((s) => { const c = cleanText(s); if (c) favSet.add(c); });
+        } else if (Array.isArray(opts.favoriteSkus)) {
+            opts.favoriteSkus.forEach((s) => { const c = cleanText(s); if (c) favSet.add(c); });
+        }
 
         const catCounts = Object.create(null);
         const allSeen = new Set();
+        const favSeen = new Set();
         const catSeen = Object.create(null);
         categories.forEach((c) => {
             catCounts[c.id] = 0;
@@ -489,16 +500,19 @@
         });
         items.forEach((it) => {
             allSeen.add(it.sku);
+            if (favSet.has(it.sku)) favSeen.add(it.sku);
             if (!catSeen[it.cat]) catSeen[it.cat] = new Set();
             catSeen[it.cat].add(it.sku);
         });
         catCounts.all = allSeen.size;
+        catCounts[FAVORITES_CAT_ID] = favSeen.size;
         Object.keys(catSeen).forEach((cid) => {
             catCounts[cid] = catSeen[cid].size;
         });
 
         let pool = items;
-        if (isSearchMode) {
+        const subgroupSet = new Set();
+        if (isSearchMode && !isScopedSearch) {
             const seenSearchSkus = new Set();
             pool = items.filter((it) => {
                 if (!tokens.every((tk) => it.searchHaystack.indexOf(tk) !== -1)) return false;
@@ -506,8 +520,41 @@
                 seenSearchSkus.add(it.sku);
                 return true;
             });
+        } else if (isScopedSearch) {
+            if (isFavCat) {
+                const seenFavSearch = new Set();
+                pool = items.filter((it) => {
+                    if (!favSet.has(it.sku)) return false;
+                    if (!tokens.every((tk) => it.searchHaystack.indexOf(tk) !== -1)) return false;
+                    if (seenFavSearch.has(it.sku)) return false;
+                    seenFavSearch.add(it.sku);
+                    return true;
+                });
+            } else {
+                const catPool = items.filter((it) => it.cat === activeCategory);
+                catPool.forEach((it) => subgroupSet.add(it.sub));
+                const useSub = activeSubgroup !== 'all' && subgroupSet.has(activeSubgroup);
+                const subPool = useSub ? catPool.filter((it) => it.sub === activeSubgroup) : catPool;
+                const seenScoped = new Set();
+                pool = subPool.filter((it) => {
+                    if (!tokens.every((tk) => it.searchHaystack.indexOf(tk) !== -1)) return false;
+                    if (!useSub) {
+                        if (seenScoped.has(it.sku)) return false;
+                        seenScoped.add(it.sku);
+                    }
+                    return true;
+                });
+            }
+        } else if (isFavCat) {
+            const seenFav = new Set();
+            pool = items.filter((it) => {
+                if (!favSet.has(it.sku) || seenFav.has(it.sku)) return false;
+                seenFav.add(it.sku);
+                return true;
+            });
         } else if (activeCategory !== 'all') {
             pool = items.filter((it) => it.cat === activeCategory);
+            pool.forEach((it) => subgroupSet.add(it.sub));
         } else {
             const seenAllSkus = new Set();
             pool = items.filter((it) => {
@@ -517,20 +564,15 @@
             });
         }
 
-        const subgroupSet = new Set();
-        if (!isSearchMode) {
-            pool.forEach((it) => subgroupSet.add(it.sub));
-        }
-
         let visibleItems = pool;
-        if (!isSearchMode && activeSubgroup !== 'all' && subgroupSet.has(activeSubgroup)) {
+        if (!isSearchMode && !isFavCat && activeSubgroup !== 'all' && subgroupSet.has(activeSubgroup)) {
             visibleItems = pool.filter((it) => it.sub === activeSubgroup);
         }
 
         const sectionOrder = [];
         const sectionBuckets = Object.create(null);
         visibleItems.forEach((it) => {
-            const secTitle = (isSearchMode || activeCategory === 'all') ? it.catTitle : it.sub;
+            const secTitle = (isFavCat || activeCategory === 'all' || (isSearchMode && !isScopedSearch)) ? it.catTitle : it.sub;
             if (!sectionBuckets[secTitle]) {
                 sectionBuckets[secTitle] = [];
                 sectionOrder.push(secTitle);
@@ -540,14 +582,16 @@
 
         const sections = sectionOrder.map((title) => ({
             title,
-            isKit: !isSearchMode && activeCategory !== 'all' && /^комплект(?:\s|$)/i.test(title),
+            isKit: !isSearchMode && !isFavCat && activeCategory !== 'all' && /^комплект(?:\s|$)/i.test(title),
             items: sectionBuckets[title]
         }));
 
         return {
             isSearchMode,
+            searchInScope: isScopedSearch,
+            isFavoritesView: Boolean(isFavCat && !isSearchMode),
             catCounts,
-            subgroups: isSearchMode || activeCategory === 'all' ? [] : Array.from(subgroupSet),
+            subgroups: (!isFavCat && activeCategory !== 'all' && (!isSearchMode || isScopedSearch)) ? Array.from(subgroupSet) : [],
             visibleItems,
             sections
         };
@@ -731,6 +775,7 @@
         cleanText,
         slugifyCategory,
         makeShortCategoryTitle,
+        FAVORITES_CAT_ID,
         sanitizeExternalUrl,
         sanitizeImageUrl,
         normalizeSheetCsvUrl,
@@ -765,6 +810,8 @@
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const THEME_STORAGE_KEY = 'hc_catalog_theme_v1';
     const SELECTION_STORAGE_KEY = 'hc_catalog_selection_v1';
+    const FAVORITES_STORAGE_KEY = 'hc_catalog_favorites_v1';
+    const MAX_FAVORITE_SKUS = 200;
     const CSV_CACHE_STORAGE_KEY = 'hc_catalog_csv_cache_v1';
     const ACCESS_KEY_STORAGE_KEY = 'hc_access_key_v1';
     const ECSV_STORAGE_KEY = 'hc_ecsv_v1';
@@ -824,6 +871,42 @@
         svg.appendChild(createSvgEl('rect', { x: '9', y: '9', width: '13', height: '13', rx: '2' }));
         svg.appendChild(createSvgEl('path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }));
         return svg;
+    }
+
+    function createStarIcon(size, filled) {
+        const svg = createSvgEl('svg', {
+            viewBox: '0 0 24 24',
+            width: String(size || 14),
+            height: String(size || 14),
+            fill: filled ? 'currentColor' : 'none',
+            stroke: 'currentColor',
+            'stroke-width': '2',
+            'stroke-linecap': 'round',
+            'stroke-linejoin': 'round',
+            'aria-hidden': 'true'
+        });
+        svg.appendChild(createSvgEl('polygon', {
+            points: '12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2'
+        }));
+        return svg;
+    }
+
+    function normalizeFavoriteSkus(raw) {
+        let parsed = raw;
+        if (typeof raw === 'string') {
+            try { parsed = JSON.parse(raw); } catch (err) { parsed = []; }
+        }
+        const arr = (parsed && Array.isArray(parsed.skus)) ? parsed.skus : (Array.isArray(parsed) ? parsed : []);
+        const seen = new Set();
+        const out = [];
+        for (let i = 0; i < arr.length; i += 1) {
+            const m = String(arr[i] || '').match(/\b(\d{8})\b/);
+            if (!m || seen.has(m[1])) continue;
+            seen.add(m[1]);
+            out.push(m[1]);
+            if (out.length >= MAX_FAVORITE_SKUS) break;
+        }
+        return out;
     }
 
     function safeStorageGet(storage, key) {
@@ -1007,6 +1090,7 @@
             iconMoon: document.getElementById('hc-theme-icon-moon'),
             searchInput: document.getElementById('hc-search-input'),
             searchClear: document.getElementById('hc-search-clear'),
+            searchScopeBtn: document.getElementById('hc-search-scope-btn'),
             matchCounter: document.getElementById('hc-match-counter'),
             catTabs: document.getElementById('hc-cat-tabs'),
             subChips: document.getElementById('hc-sub-chips'),
@@ -1030,6 +1114,7 @@
             lightboxImg: document.getElementById('hc-lightbox-img'),
             lightboxNote: document.getElementById('hc-lightbox-note'),
             lightboxSkuBtn: document.getElementById('hc-lightbox-sku-btn'),
+            lightboxFavBtn: document.getElementById('hc-lightbox-fav-btn'),
             lightboxExtLink: document.getElementById('hc-lightbox-ext-link'),
             lightboxAddBtn: document.getElementById('hc-lightbox-add-btn'),
             setupModal: document.getElementById('hc-setup-modal'),
@@ -1088,7 +1173,7 @@
 
         const baseCatalog = Core.buildCatalogModel(fallbackRaw.items, manifest, fallbackRaw.categories);
         const paramCat = Core.cleanText(urlParams.cat || '');
-        const initialCat = (paramCat && baseCatalog.categories.some((c) => c.id === paramCat)) ? paramCat : 'all';
+        const initialCat = (paramCat === Core.FAVORITES_CAT_ID || (paramCat && baseCatalog.categories.some((c) => c.id === paramCat))) ? paramCat : 'all';
 
         const state = {
             accessKey,
@@ -1096,6 +1181,8 @@
             activeCategory: initialCat,
             activeSubgroup: 'all',
             query: '',
+            searchInScope: false,
+            favorites: new Set(normalizeFavoriteSkus(safeStorageGet(root.localStorage, FAVORITES_STORAGE_KEY))),
             selected: Object.create(null),
             lightboxSku: '',
             searchTimer: null,
@@ -1167,6 +1254,71 @@
 
         function persistSelection() {
             safeStorageSet(root.sessionStorage, SELECTION_STORAGE_KEY, JSON.stringify(state.selected));
+        }
+
+        function persistFavorites() {
+            safeStorageSet(root.localStorage, FAVORITES_STORAGE_KEY, JSON.stringify({
+                skus: Array.from(state.favorites),
+                ts: Date.now()
+            }));
+        }
+
+        function syncLightboxFavBtn() {
+            if (!dom.lightboxFavBtn || !state.lightboxSku) return;
+            const isFav = state.favorites.has(state.lightboxSku);
+            dom.lightboxFavBtn.classList.toggle('is-fav', isFav);
+            dom.lightboxFavBtn.setAttribute('aria-pressed', isFav ? 'true' : 'false');
+            dom.lightboxFavBtn.textContent = '';
+            dom.lightboxFavBtn.appendChild(createStarIcon(14, isFav));
+            const lbl = document.createElement('span');
+            lbl.textContent = isFav ? 'В избранном' : 'В избранное';
+            dom.lightboxFavBtn.appendChild(lbl);
+        }
+
+        function updateCardFavButtons(sku) {
+            const isFav = state.favorites.has(sku);
+            const btns = dom.main.querySelectorAll('button[data-action="toggle-fav"][data-sku="' + sku + '"]');
+            btns.forEach((btn) => {
+                btn.classList.toggle('is-fav', isFav);
+                btn.setAttribute('aria-pressed', isFav ? 'true' : 'false');
+                const titleTxt = isFav ? 'Убрать из избранного' : 'Добавить в избранное';
+                btn.setAttribute('aria-label', titleTxt);
+                btn.title = titleTxt;
+                btn.textContent = '';
+                btn.appendChild(createStarIcon(15, isFav));
+            });
+            const favTabCntEl = dom.catTabs.querySelector('.hc-cat-tab.is-fav-tab .hc-tab-count');
+            if (favTabCntEl) {
+                let liveFavCnt = 0;
+                state.favorites.forEach((favSku) => {
+                    if (state.catalog.itemsBySku[favSku]) liveFavCnt += 1;
+                });
+                favTabCntEl.textContent = String(liveFavCnt);
+            }
+        }
+
+        function toggleFavorite(sku) {
+            const clean = Core.cleanText(sku);
+            if (!clean) return;
+            let added = false;
+            if (state.favorites.has(clean)) {
+                state.favorites.delete(clean);
+            } else {
+                if (state.favorites.size >= MAX_FAVORITE_SKUS) {
+                    const oldest = state.favorites.values().next().value;
+                    if (oldest) state.favorites.delete(oldest);
+                }
+                state.favorites.add(clean);
+                added = true;
+            }
+            persistFavorites();
+            if (state.activeCategory === Core.FAVORITES_CAT_ID) {
+                renderCatalog();
+            } else {
+                updateCardFavButtons(clean);
+            }
+            syncLightboxFavBtn();
+            showToast(added ? 'Добавлено в избранное' : 'Убрано из избранного');
         }
 
         function setSourceBadge(text, variant) {
@@ -1269,11 +1421,28 @@
             const body = document.createElement('div');
             body.className = 'hc-card-body';
 
+            const cardHead = document.createElement('div');
+            cardHead.className = 'hc-card-head';
+
             const titleEl = document.createElement('h3');
             titleEl.className = 'hc-card-title';
             titleEl.textContent = item.name;
             titleEl.title = item.name;
-            body.appendChild(titleEl);
+            cardHead.appendChild(titleEl);
+
+            const isFav = state.favorites.has(item.sku);
+            const favBtn = document.createElement('button');
+            favBtn.type = 'button';
+            favBtn.className = 'hc-fav-btn' + (isFav ? ' is-fav' : '');
+            favBtn.setAttribute('data-action', 'toggle-fav');
+            favBtn.setAttribute('data-sku', item.sku);
+            favBtn.setAttribute('aria-pressed', isFav ? 'true' : 'false');
+            favBtn.setAttribute('aria-label', isFav ? 'Убрать из избранного' : 'Добавить в избранное');
+            favBtn.title = isFav ? 'Убрать из избранного' : 'Добавить в избранное';
+            favBtn.appendChild(createStarIcon(15, isFav));
+            cardHead.appendChild(favBtn);
+
+            body.appendChild(cardHead);
 
             if (item.note) {
                 const noteEl = document.createElement('p');
@@ -1426,10 +1595,20 @@
         }
 
         function renderCatalog() {
+            if (state.activeCategory === 'all') {
+                state.searchInScope = false;
+            }
+            const activeCatMeta = state.activeCategory === Core.FAVORITES_CAT_ID
+                ? { id: Core.FAVORITES_CAT_ID, title: 'Избранное', shortTitle: 'Избранное' }
+                : (state.catalog.categories.find((c) => c.id === state.activeCategory) || null);
+            const activeCatTitle = activeCatMeta ? activeCatMeta.title : '';
+
             const filtered = Core.filterCatalog(state.catalog, {
                 activeCategory: state.activeCategory,
                 activeSubgroup: state.activeSubgroup,
-                query: state.query
+                query: state.query,
+                searchInScope: state.searchInScope,
+                favoriteSkus: state.favorites
             });
 
             if (state.activeSubgroup !== 'all' && !filtered.subgroups.includes(state.activeSubgroup)) {
@@ -1441,8 +1620,51 @@
             const kbdEl = dom.searchInput.parentNode ? dom.searchInput.parentNode.querySelector('.hc-search-kbd') : null;
             if (kbdEl) kbdEl.hidden = Boolean(state.query);
 
-            // Вкладки категорий
+            if (dom.searchScopeBtn) {
+                const canScope = state.activeCategory !== 'all';
+                dom.searchScopeBtn.classList.toggle('is-scoped', canScope && state.searchInScope);
+                dom.searchScopeBtn.disabled = !canScope;
+                if (canScope && state.searchInScope) {
+                    dom.searchScopeBtn.textContent = (state.activeSubgroup !== 'all') ? 'В подгруппе' : 'В разделе';
+                    dom.searchScopeBtn.title = 'Поиск идёт только в выбранном разделе или подгруппе. Нажми, чтобы искать по всему каталогу';
+                } else {
+                    dom.searchScopeBtn.textContent = 'Поиск: везде';
+                    dom.searchScopeBtn.title = canScope
+                        ? 'Сейчас поиск идёт по всему каталогу. Нажми, чтобы искать только в «' + activeCatTitle + '»'
+                        : 'Сейчас поиск идёт по всему каталогу. Выбери раздел или Избранное, чтобы искать только внутри них';
+                }
+            }
+            if (dom.searchInput) {
+                if (state.activeCategory !== 'all' && state.searchInScope) {
+                    dom.searchInput.placeholder = state.activeSubgroup !== 'all'
+                        ? 'Поиск в подгруппе «' + state.activeSubgroup + '»...'
+                        : 'Поиск в разделе «' + activeCatTitle + '»...';
+                } else {
+                    dom.searchInput.placeholder = 'Поиск по названию, артикулу, подсказке (нажми / для быстрого ввода)...';
+                }
+            }
+
+            // Вкладки категорий (+ Избранное первой)
             while (dom.catTabs.firstChild) dom.catTabs.removeChild(dom.catTabs.firstChild);
+
+            const favCnt = filtered.catCounts[Core.FAVORITES_CAT_ID] || 0;
+            const isFavTabActive = (!filtered.isSearchMode || filtered.searchInScope) && state.activeCategory === Core.FAVORITES_CAT_ID;
+            const favTab = document.createElement('button');
+            favTab.type = 'button';
+            favTab.className = 'hc-cat-tab is-fav-tab' + (isFavTabActive ? ' is-active' : '');
+            favTab.setAttribute('data-cat', Core.FAVORITES_CAT_ID);
+            const favStar = document.createElement('span');
+            favStar.className = 'hc-tab-star';
+            favStar.appendChild(createStarIcon(12, isFavTabActive || favCnt > 0));
+            favTab.appendChild(favStar);
+            const favTxt = document.createElement('span');
+            favTxt.textContent = 'Избранное';
+            favTab.appendChild(favTxt);
+            const favBadge = document.createElement('span');
+            favBadge.className = 'hc-tab-count';
+            favBadge.textContent = String(favCnt);
+            favTab.appendChild(favBadge);
+            dom.catTabs.appendChild(favTab);
 
             const allTab = document.createElement('button');
             allTab.type = 'button';
@@ -1460,7 +1682,7 @@
                 if (cnt === 0) return;
                 const tab = document.createElement('button');
                 tab.type = 'button';
-                tab.className = 'hc-cat-tab' + (!filtered.isSearchMode && state.activeCategory === cat.id ? ' is-active' : '');
+                tab.className = 'hc-cat-tab' + ((!filtered.isSearchMode || filtered.searchInScope) && state.activeCategory === cat.id ? ' is-active' : '');
                 tab.setAttribute('data-cat', cat.id);
                 tab.textContent = cat.shortTitle + ' ';
                 const badge = document.createElement('span');
@@ -1472,7 +1694,7 @@
 
             // Чипы подгрупп
             while (dom.subChips.firstChild) dom.subChips.removeChild(dom.subChips.firstChild);
-            if (!filtered.isSearchMode && filtered.subgroups.length > 1) {
+            if ((!filtered.isSearchMode || filtered.searchInScope) && filtered.subgroups.length > 1) {
                 dom.subChips.hidden = false;
                 const allSub = document.createElement('button');
                 allSub.type = 'button';
@@ -1502,27 +1724,49 @@
 
                 const t = document.createElement('h2');
                 t.className = 'hc-empty-title';
-                t.textContent = 'Ничего не нашлось';
-
                 const s = document.createElement('p');
                 s.className = 'hc-empty-sub';
-                s.textContent = 'Попробуй другое слово, артикул или сбрось фильтр поиска.';
+                const actionBtn = document.createElement('button');
+                actionBtn.type = 'button';
+                actionBtn.className = 'hc-btn hc-btn-primary';
 
-                const resetBtn = document.createElement('button');
-                resetBtn.type = 'button';
-                resetBtn.className = 'hc-btn hc-btn-primary';
-                resetBtn.textContent = 'Сбросить поиск';
-                resetBtn.addEventListener('click', () => {
-                    state.query = '';
-                    dom.searchInput.value = '';
-                    state.activeCategory = 'all';
-                    state.activeSubgroup = 'all';
-                    renderCatalog();
-                });
+                if (state.activeCategory === Core.FAVORITES_CAT_ID && !filtered.isSearchMode) {
+                    t.textContent = 'В избранном пока пусто';
+                    s.textContent = 'Нажми на звёздочку на любой карточке товара, чтобы закрепить ходовые позиции в этой вкладке.';
+                    actionBtn.textContent = 'Перейти ко всем товарам';
+                    actionBtn.addEventListener('click', () => {
+                        state.activeCategory = 'all';
+                        state.activeSubgroup = 'all';
+                        state.searchInScope = false;
+                        renderCatalog();
+                    });
+                } else if (filtered.searchInScope) {
+                    t.textContent = 'В этом разделе ничего не нашлось';
+                    s.textContent = state.activeSubgroup !== 'all'
+                        ? 'В подгруппе «' + state.activeSubgroup + '» нет совпадений. Можно расширить поиск на весь каталог.'
+                        : 'В разделе «' + activeCatTitle + '» нет совпадений. Можно расширить поиск на весь каталог.';
+                    actionBtn.textContent = 'Искать по всем разделам';
+                    actionBtn.addEventListener('click', () => {
+                        state.searchInScope = false;
+                        renderCatalog();
+                    });
+                } else {
+                    t.textContent = 'Ничего не нашлось';
+                    s.textContent = 'Попробуй другое слово, артикул или сбрось фильтр поиска.';
+                    actionBtn.textContent = 'Сбросить поиск';
+                    actionBtn.addEventListener('click', () => {
+                        state.query = '';
+                        dom.searchInput.value = '';
+                        state.activeCategory = 'all';
+                        state.activeSubgroup = 'all';
+                        state.searchInScope = false;
+                        renderCatalog();
+                    });
+                }
 
                 empty.appendChild(t);
                 empty.appendChild(s);
-                empty.appendChild(resetBtn);
+                empty.appendChild(actionBtn);
                 dom.main.appendChild(empty);
                 renderDock();
                 return;
@@ -1681,6 +1925,7 @@
             dom.lightboxNote.textContent = item.note || 'Позиция из справочника проектных товаров';
             dom.lightboxNote.hidden = !item.note;
             dom.lightboxSkuBtn.textContent = 'Арт. ' + item.sku;
+            syncLightboxFavBtn();
             const extUrl = buildExtProductUrl(item.sku);
             if (extUrl) {
                 dom.lightboxExtLink.href = extUrl;
@@ -1845,6 +2090,8 @@
                 handleCopySku(sku, targetBtn);
             } else if (action === 'lightbox') {
                 openLightbox(sku);
+            } else if (action === 'toggle-fav') {
+                toggleFavorite(sku);
             }
         }
 
@@ -1856,7 +2103,7 @@
                 return false;
             }
             state.catalog = nextCatalog;
-            if (state.activeCategory !== 'all' && !nextCatalog.categories.some((c) => c.id === state.activeCategory)) {
+            if (state.activeCategory !== 'all' && state.activeCategory !== Core.FAVORITES_CAT_ID && !nextCatalog.categories.some((c) => c.id === state.activeCategory)) {
                 state.activeCategory = 'all';
                 state.activeSubgroup = 'all';
             }
@@ -1965,12 +2212,24 @@
             dom.searchInput.focus();
         });
 
+        if (dom.searchScopeBtn) {
+            dom.searchScopeBtn.addEventListener('click', () => {
+                if (state.activeCategory === 'all') {
+                    showToast('Сначала выбери нужный раздел или Избранное');
+                    return;
+                }
+                state.searchInScope = !state.searchInScope;
+                renderCatalog();
+                dom.searchInput.focus();
+            });
+        }
+
         dom.catTabs.addEventListener('click', (event) => {
             const btn = event.target.closest('button[data-cat]');
             if (!btn) return;
             state.activeCategory = btn.getAttribute('data-cat') || 'all';
             state.activeSubgroup = 'all';
-            if (state.query) {
+            if (state.query && (!state.searchInScope || state.activeCategory === 'all')) {
                 state.query = '';
                 dom.searchInput.value = '';
             }
@@ -2011,6 +2270,18 @@
             if (!state.lightboxSku) return;
             adjustSelection(state.lightboxSku, 'add');
             showToast('Позиция ' + state.lightboxSku + ' добавлена в список');
+        });
+        if (dom.lightboxFavBtn) {
+            dom.lightboxFavBtn.addEventListener('click', () => {
+                if (state.lightboxSku) toggleFavorite(state.lightboxSku);
+            });
+        }
+
+        root.addEventListener('storage', (event) => {
+            if (!event || event.key !== FAVORITES_STORAGE_KEY) return;
+            state.favorites = new Set(normalizeFavoriteSkus(event.newValue));
+            renderCatalog();
+            syncLightboxFavBtn();
         });
 
         dom.setupCloseBtn.addEventListener('click', closeSetupModal);
