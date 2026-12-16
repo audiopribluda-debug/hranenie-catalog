@@ -1878,6 +1878,8 @@
             leflow: {
                 connected: false,
                 helloInFlight: false,
+                helloSeq: 0,
+                retryTimers: [],
                 creatingCart: false,
                 version: '',
                 authExpired: false,
@@ -3415,41 +3417,58 @@
             await loadBridgeCachedStock();
         }
 
-        async function connectLeflowBridge() {
-            if (state.leflow.helloInFlight) return;
+        function clearLeflowRetryTimers() {
+            if (!Array.isArray(state.leflow.retryTimers)) return;
+            state.leflow.retryTimers.forEach((id) => clearTimeout(id));
+            state.leflow.retryTimers.length = 0;
+        }
+
+        async function applyHelloResponse(res) {
+            if (!res || !res.ok || state.leflow.connected) return;
+            state.leflow.connected = true;
+            clearLeflowRetryTimers();
+            state.leflow.version = String(res.version || '');
+            state.leflow.authExpired = false;
+            if (Array.isArray(res.stores) && res.stores.length > state.leflow.stores.length) {
+                state.leflow.stores = res.stores;
+            }
+
+            const rawOverride = safeStorageGet(root.sessionStorage, LEFLOW_STORE_OVERRIDE_KEY);
+            let appliedOverride = false;
+            if (rawOverride) {
+                try {
+                    const ov = JSON.parse(rawOverride);
+                    if (ov && ov.storeId) {
+                        state.leflow.storeId = String(ov.storeId);
+                        state.leflow.storeName = String(ov.name || ('Магазин №' + ov.storeId));
+                        state.leflow.regionId = String(ov.regionId || '');
+                        state.leflow.isOverridden = true;
+                        appliedOverride = true;
+                    }
+                } catch (_) {}
+            }
+            if (!appliedOverride && res.activeStore && res.activeStore.storeId) {
+                state.leflow.storeId = String(res.activeStore.storeId);
+                state.leflow.storeName = String(res.activeStore.name || ('Магазин №' + res.activeStore.storeId));
+                state.leflow.regionId = String(res.activeStore.regionId || '');
+                state.leflow.isOverridden = false;
+            }
+            syncLeflowHeaderUi();
+            await loadBridgeCachedStock();
+        }
+
+        async function connectLeflowBridge(force) {
+            if (state.leflow.connected) return;
+            if (!force && state.leflow.helloInFlight) return;
+            const seq = ++state.leflow.helloSeq;
             state.leflow.helloInFlight = true;
             try {
-                const res = await bridgeRequest('HELLO', {}, 1500);
-                if (!res || !res.ok) return;
-                state.leflow.connected = true;
-                state.leflow.version = String(res.version || '');
-                state.leflow.authExpired = false;
-                state.leflow.stores = Array.isArray(res.stores) ? res.stores : [];
-
-                const rawOverride = safeStorageGet(root.sessionStorage, LEFLOW_STORE_OVERRIDE_KEY);
-                let appliedOverride = false;
-                if (rawOverride) {
-                    try {
-                        const ov = JSON.parse(rawOverride);
-                        if (ov && ov.storeId) {
-                            state.leflow.storeId = String(ov.storeId);
-                            state.leflow.storeName = String(ov.name || ('Магазин №' + ov.storeId));
-                            state.leflow.regionId = String(ov.regionId || '');
-                            state.leflow.isOverridden = true;
-                            appliedOverride = true;
-                        }
-                    } catch (_) {}
-                }
-                if (!appliedOverride && res.activeStore && res.activeStore.storeId) {
-                    state.leflow.storeId = String(res.activeStore.storeId);
-                    state.leflow.storeName = String(res.activeStore.name || ('Магазин №' + res.activeStore.storeId));
-                    state.leflow.regionId = String(res.activeStore.regionId || '');
-                    state.leflow.isOverridden = false;
-                }
-                syncLeflowHeaderUi();
-                await loadBridgeCachedStock();
+                const res = await bridgeRequest('HELLO', {}, 4000);
+                await applyHelloResponse(res);
             } finally {
-                state.leflow.helloInFlight = false;
+                if (state.leflow.helloSeq === seq) {
+                    state.leflow.helloInFlight = false;
+                }
             }
         }
 
@@ -3505,7 +3524,16 @@
 
             if (msg.type === 'READY') {
                 if (!state.leflow.connected) {
-                    connectLeflowBridge();
+                    connectLeflowBridge(true);
+                }
+                return;
+            }
+            if (msg.type === 'STORES_UPDATED') {
+                if (Array.isArray(msg.stores) && msg.stores.length > 0) {
+                    state.leflow.stores = msg.stores;
+                    if (state.leflow.cityPopoverOpen) {
+                        renderCityList(dom.leflowCitySearch ? dom.leflowCitySearch.value : '');
+                    }
                 }
                 return;
             }
@@ -3514,6 +3542,8 @@
             if (cb) {
                 state.leflow.pending.delete(reqId);
                 cb(msg);
+            } else if (msg.type === 'HELLO_RES' && msg.ok === true && !state.leflow.connected) {
+                applyHelloResponse(msg);
             }
         }
 
@@ -3813,6 +3843,7 @@
         root.addEventListener('message', onBridgeMessage);
         const onPageHide = () => {
             disconnectCardObserver();
+            clearLeflowRetryTimers();
             if (state.searchTimer) clearTimeout(state.searchTimer);
             if (state.stockQueueTimer) clearTimeout(state.stockQueueTimer);
             if (state.prefetchTimer) clearTimeout(state.prefetchTimer);
@@ -3829,10 +3860,12 @@
         // Первичный автономный рендер, фоновая Google Таблица и рукопожатие с ЛеФлоу (если установлен)
         renderCatalog();
         loadRemoteSheet(false);
-        connectLeflowBridge();
-        setTimeout(() => {
-            if (!state.leflow.connected) connectLeflowBridge();
-        }, 650);
+        connectLeflowBridge(false);
+        [400, 1400, 3000].forEach((ms) => {
+            state.leflow.retryTimers.push(setTimeout(() => {
+                if (!state.leflow.connected) connectLeflowBridge(true);
+            }, ms));
+        });
 
         if (setupParam === '1' || setupParam === 'true') {
             openSetupModal();
