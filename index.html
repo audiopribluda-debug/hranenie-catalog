@@ -59,6 +59,17 @@
             </div>
 
             <div class="hc-header-actions">
+                <div id="hc-leflow-wrap" class="hc-leflow-wrap" hidden>
+                    <button id="hc-leflow-city-btn" type="button" class="hc-leflow-btn" aria-haspopup="true" aria-expanded="false" title="Выбрать магазин или город для проверки живых остатков через ЛеФлоу">
+                        <span class="hc-leflow-dot" aria-hidden="true"></span>
+                        <span id="hc-leflow-city-label">ЛеФлоу · №115</span>
+                        <span class="hc-leflow-caret" aria-hidden="true">▾</span>
+                    </button>
+                    <div id="hc-leflow-city-popover" class="hc-city-popover" role="dialog" aria-label="Выбор магазина" hidden>
+                        <input id="hc-leflow-city-search" class="hc-city-search" type="search" autocomplete="off" spellcheck="false" placeholder="Город или номер магазина...">
+                        <div id="hc-leflow-city-list" class="hc-city-list"></div>
+                    </div>
+                </div>
                 <span id="hc-source-badge" class="hc-source-pill" title="Текущий источник данных">Встроенная база</span>
                 <button id="hc-refresh-btn" type="button" class="hc-btn hc-btn-ghost" title="Обновить данные">
                     <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -108,10 +119,32 @@
 
             <div id="hc-cat-tabs" class="hc-cat-tabs" role="tablist" aria-label="Категории"></div>
             <div id="hc-sub-chips" class="hc-sub-chips" aria-label="Подгруппы"></div>
+
+            <div id="hc-filter-row" class="hc-filter-row">
+                <button id="hc-filter-service-btn" type="button" class="hc-filter-chip" aria-pressed="false" title="Показать только позиции с услугой монтажа">С услугой</button>
+                <button id="hc-filter-instock-btn" type="button" class="hc-filter-chip" aria-pressed="false" title="Скрывать товары с нулевым остатком в выбранном городе" hidden>Только в наличии</button>
+                <button id="hc-filter-hall-btn" type="button" class="hc-filter-chip" aria-pressed="false" title="Показать товары в наличии в торговом зале (ТЗ)" hidden>Только зал (ТЗ)</button>
+                <div id="hc-sort-wrap" class="hc-sort-wrap" hidden>
+                    <select id="hc-sort-select" class="hc-sort-select" aria-label="Сортировка списка">
+                        <option value="default">Порядок: по подгруппам</option>
+                        <option value="stock_desc">Сначала больше остаток</option>
+                        <option value="price_asc">Сначала дешевле</option>
+                        <option value="price_desc">Сначала дороже</option>
+                        <option value="name_asc">По названию (А-Я)</option>
+                    </select>
+                </div>
+            </div>
+            <div id="hc-search-hint" class="hc-search-hint" hidden></div>
         </section>
 
         <main id="hc-catalog-main" class="hc-main" aria-live="polite"></main>
     </div>
+
+    <button id="hc-scroll-top-btn" type="button" class="hc-scroll-top-btn" title="Прокрутить наверх" aria-label="Прокрутить наверх" hidden>
+        <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18 15l-6-6-6 6"></path>
+        </svg>
+    </button>
 
     <footer id="hc-selection-bar" class="hc-dock" aria-label="Выбранные позиции" hidden>
         <div class="hc-dock-inner">
@@ -126,6 +159,7 @@
                 <span id="hc-dock-summary" class="hc-dock-summary">Выбери позиции кнопкой + или кликни по артикулу, чтобы скопировать</span>
             </div>
             <div class="hc-dock-actions">
+                <button id="hc-create-cart-btn" type="button" class="hc-btn hc-btn-primary" disabled hidden>В корзину Магпортала</button>
                 <button id="hc-copy-tab-btn" type="button" class="hc-btn hc-btn-primary" disabled>
                     <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
                         <rect x="9" y="9" width="13" height="13" rx="2"></rect>
@@ -161,7 +195,8 @@
                 <button id="hc-modal-clear-btn" type="button" class="hc-btn hc-btn-ghost">Очистить</button>
                 <div class="hc-modal-footer-right">
                     <button id="hc-modal-copy-sku-btn" type="button" class="hc-btn hc-btn-secondary">Только артикулы</button>
-                    <button id="hc-modal-copy-tab-btn" type="button" class="hc-btn hc-btn-primary">Копировать Арт. + кол-во</button>
+                    <button id="hc-modal-copy-tab-btn" type="button" class="hc-btn hc-btn-secondary">Копировать Арт. + кол-во</button>
+                    <button id="hc-modal-create-cart-btn" type="button" class="hc-btn hc-btn-primary" hidden>В корзину Магпортала</button>
                 </div>
             </div>
         </div>
@@ -181,8 +216,22 @@
                 </button>
             </div>
             <div class="hc-lightbox-stage">
+                <button id="hc-lightbox-prev" type="button" class="hc-lightbox-nav is-prev" aria-label="Предыдущее фото" hidden>
+                    <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M15 18l-6-6 6-6"></path>
+                    </svg>
+                </button>
                 <img id="hc-lightbox-img" class="hc-lightbox-img" alt="">
+                <div id="hc-lightbox-img-fallback" class="hc-lightbox-fallback" hidden>Фото временно недоступно</div>
+                <button id="hc-lightbox-next" type="button" class="hc-lightbox-nav is-next" aria-label="Следующее фото" hidden>
+                    <svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M9 18l6-6-6-6"></path>
+                    </svg>
+                </button>
+                <span id="hc-lightbox-counter" class="hc-lightbox-counter" hidden>1 / 1</span>
             </div>
+            <div id="hc-lightbox-strip" class="hc-lightbox-strip" hidden></div>
+            <div id="hc-lightbox-live-meta" class="hc-lightbox-live-meta" hidden></div>
             <p id="hc-lightbox-note" class="hc-lightbox-note"></p>
             <div class="hc-modal-footer">
                 <button id="hc-lightbox-sku-btn" type="button" class="hc-sku-btn hc-sku-btn-lg" title="Кликни, чтобы скопировать артикул"></button>

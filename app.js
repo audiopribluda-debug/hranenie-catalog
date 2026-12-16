@@ -1,8 +1,10 @@
 // =============================================================================
-// Client catalog logic (app.js)
+// Логика клиентского каталога (app.js)
 // =============================================================================
-// Autonomously loads encrypted local bundle and syncs updates from CSV sheets.
-// Pure DOM assembly via createElement and createElementNS.
+// Расшифровывает встроенную базу, подгружает обновления из Google Таблицы,
+// умеет искать с учётом раскладки и опечаток, а при установленном ЛеФлоу
+// подтягивает живые остатки, цены, доп. фото и создание корзины в Магпортале.
+// Вся сборка DOM выполнена через createElement и createElementNS.
 // =============================================================================
 
 (function (root, factory) {
@@ -21,6 +23,7 @@
         'свет и электрика': { id: 'lighting_electric', shortTitle: 'Свет/электр.' },
         'закладные и купе': { id: 'timber_coupe', shortTitle: 'Закл./купе' },
         'наполнение 3p': { id: 'lion_3p_fill', shortTitle: 'Наполн. 3P' },
+        'наполнение 3р': { id: 'lion_3p_fill', shortTitle: 'Наполн. 3P' },
         'короба и плечики': { id: 'boxes_org', shortTitle: 'Короба/плеч.' },
         'ручки, крючки, зеркала': { id: 'handles_hooks', shortTitle: 'Ручки/зерк.' },
         'мебель и тумбы': { id: 'furniture_storage', shortTitle: 'Мебель/тумбы' }
@@ -37,9 +40,28 @@
         furniture_storage: 'Мебель и тумбы'
     });
 
-    const HIDE_VALUES = new Set(['да', '1', 'true', 'скрыть', 'hidden', 'архив', 'выведен', 'x', '+']);
-    const INACTIVE_STATUS_VALUES = new Set(['нет', '0', 'false', 'скрыть', 'скрыто', 'архив', 'выведен', 'hidden']);
+    const HIDE_VALUES = new Set(['да', '1', 'true', 'скрыть', 'скрыто', 'hidden', 'архив', 'выведен', 'x', '+']);
+    const INACTIVE_STATUS_VALUES = new Set(['нет', '0', 'false', 'скрыть', 'скрыто', 'архив', 'выведен', 'hidden', 'неактивен']);
     const FAVORITES_CAT_ID = '__favorites__';
+
+    const SORT_SECTION_TITLES = Object.freeze({
+        stock_desc: 'Сортировка: сначала больше остаток',
+        price_asc: 'Сортировка: сначала дешевле',
+        price_desc: 'Сортировка: сначала дороже',
+        name_asc: 'Сортировка: по названию (А-Я)'
+    });
+
+    const EN_TO_RU_LAYOUT = Object.freeze({
+        q: 'й', w: 'ц', e: 'у', r: 'к', t: 'е', y: 'н', u: 'г', i: 'ш', o: 'щ', p: 'з', '[': 'х', ']': 'ъ',
+        a: 'ф', s: 'ы', d: 'в', f: 'а', g: 'п', h: 'р', j: 'о', k: 'л', l: 'д', ';': 'ж', "'": 'э',
+        z: 'я', x: 'ч', c: 'с', v: 'м', b: 'и', n: 'т', m: 'ь', ',': 'б', '.': 'ю'
+    });
+
+    const RU_TO_EN_LAYOUT = Object.freeze({
+        й: 'q', ц: 'w', у: 'e', к: 'r', е: 't', ё: 't', н: 'y', г: 'u', ш: 'i', щ: 'o', з: 'p', х: '[', ъ: ']',
+        ф: 'a', ы: 's', в: 'd', а: 'f', п: 'g', р: 'h', о: 'j', л: 'k', д: 'l', ж: ';', э: "'",
+        я: 'z', ч: 'x', с: 'c', м: 'v', и: 'b', т: 'n', ь: 'm', б: ',', ю: '.'
+    });
 
     function cleanText(value) {
         if (value === null || value === undefined) return '';
@@ -48,6 +70,369 @@
             .replace(/[\r\n]+/g, ' ')
             .replace(/\s+/g, ' ')
             .trim();
+    }
+
+    function normalizeSearchText(str) {
+        const raw = String(str || '');
+        const nfc = typeof raw.normalize === 'function' ? raw.normalize('NFC') : raw;
+        return nfc
+            .toLowerCase()
+            .replace(/ё/g, 'е')
+            .replace(/(\d),(\d)/g, '$1.$2')
+            .replace(/(\d)\s*[xх×]\s*(?=\d)/g, '$1x')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function extractSearchWords(normStr) {
+        const out = [];
+        const seen = new Set();
+        const addWord = (w) => {
+            const clean = String(w || '').replace(/^[.:-]+|[.:-]+$/g, '');
+            if (!clean || clean.length < 2 || seen.has(clean)) return;
+            seen.add(clean);
+            out.push(clean);
+        };
+        String(normStr || '').split(/[\s,;()[\]/"'«»!?|]+/).forEach((part) => {
+            const w = part.trim();
+            if (!w || w.length < 2) return;
+            addWord(w);
+            if (w.includes('-')) {
+                w.split('-').forEach((sub) => addWord(sub.trim()));
+            }
+        });
+        return out;
+    }
+
+    function flipKeyboardLayout(str) {
+        const low = String(str || '').toLowerCase();
+        if (!low) return '';
+        const hasCyr = /[а-яё]/i.test(low);
+        const hasLat = /[a-z]/i.test(low);
+        if (!hasCyr && !hasLat) return low;
+        const map = (hasCyr && !hasLat) ? RU_TO_EN_LAYOUT : EN_TO_RU_LAYOUT;
+        let out = '';
+        for (let i = 0; i < low.length; i += 1) {
+            const ch = low[i];
+            out += Object.prototype.hasOwnProperty.call(map, ch) ? map[ch] : ch;
+        }
+        return out.replace(/ё/g, 'е');
+    }
+
+    function popcount32(x) {
+        let v = x | 0;
+        v = v - ((v >>> 1) & 0x55555555);
+        v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+        return (((v + (v >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24;
+    }
+
+    function computeWordMask(word) {
+        const str = String(word || '');
+        let cyr = 0;
+        let lat = 0;
+        let cyrCnt = 0;
+        let latCnt = 0;
+        for (let i = 0; i < str.length; i += 1) {
+            const c = str.charCodeAt(i);
+            if (c >= 1072 && c <= 1103) {
+                cyr |= (1 << (c - 1072));
+                cyrCnt += 1;
+            } else if (c >= 97 && c <= 122) {
+                lat |= (1 << (c - 97));
+                latCnt += 1;
+            }
+        }
+        return { cyr, lat, cyrCnt, latCnt };
+    }
+
+    function buildWordMasks(words) {
+        const len = Array.isArray(words) ? words.length : 0;
+        const cyr = typeof Int32Array === 'function' ? new Int32Array(len) : new Array(len);
+        const lat = typeof Int32Array === 'function' ? new Int32Array(len) : new Array(len);
+        for (let i = 0; i < len; i += 1) {
+            const sig = computeWordMask(words[i]);
+            cyr[i] = sig.cyr;
+            lat[i] = sig.lat;
+        }
+        return { cyr, lat };
+    }
+
+    let _dlPrev2 = typeof Int32Array === 'function' ? new Int32Array(64) : new Array(64);
+    let _dlPrev = typeof Int32Array === 'function' ? new Int32Array(64) : new Array(64);
+    let _dlCur = typeof Int32Array === 'function' ? new Int32Array(64) : new Array(64);
+
+    function damerauLevenshteinMax(a, b, maxDist) {
+        const lenA = a.length;
+        const lenB = b.length;
+        if (Math.abs(lenA - lenB) > maxDist) return maxDist + 1;
+        if (a === b) return 0;
+        if (!lenA) return lenB <= maxDist ? lenB : maxDist + 1;
+        if (!lenB) return lenA <= maxDist ? lenA : maxDist + 1;
+
+        if (lenB + 1 > _dlPrev.length) {
+            const cap = lenB + 16;
+            _dlPrev2 = typeof Int32Array === 'function' ? new Int32Array(cap) : new Array(cap);
+            _dlPrev = typeof Int32Array === 'function' ? new Int32Array(cap) : new Array(cap);
+            _dlCur = typeof Int32Array === 'function' ? new Int32Array(cap) : new Array(cap);
+        }
+
+        const prev2 = _dlPrev2;
+        const prev = _dlPrev;
+        const cur = _dlCur;
+        for (let j = 0; j <= lenB; j += 1) prev[j] = j;
+
+        let p2 = prev2;
+        let p1 = prev;
+        let c0 = cur;
+
+        for (let i = 1; i <= lenA; i += 1) {
+            c0[0] = i;
+            let rowMin = i;
+            const ca = a.charCodeAt(i - 1);
+            const caPrev = i > 1 ? a.charCodeAt(i - 2) : 0;
+            for (let j = 1; j <= lenB; j += 1) {
+                const cb = b.charCodeAt(j - 1);
+                const cost = ca === cb ? 0 : 1;
+                let best = p1[j] + 1;
+                const ins = c0[j - 1] + 1;
+                if (ins < best) best = ins;
+                const sub = p1[j - 1] + cost;
+                if (sub < best) best = sub;
+                if (i > 1 && j > 1 && ca === b.charCodeAt(j - 2) && caPrev === cb) {
+                    const trans = p2[j - 2] + cost;
+                    if (trans < best) best = trans;
+                }
+                c0[j] = best;
+                if (best < rowMin) rowMin = best;
+            }
+            if (rowMin > maxDist + 1 && i < lenA) {
+                return maxDist + 1;
+            }
+            const tmp = p2;
+            p2 = p1;
+            p1 = c0;
+            c0 = tmp;
+        }
+        return p1[lenB] <= maxDist ? p1[lenB] : maxDist + 1;
+    }
+
+    function wordMatchesTokenFuzzy(token, word, allowPrefix, tkSig, wCyr, wLat) {
+        const tkLen = token.length;
+        const wLen = word.length;
+        if (tkLen < 4 || wLen < 2 || /\d/.test(token) || /\d/.test(word)) return 0;
+        const maxDist = tkLen >= 6 ? 2 : 1;
+        if (wLen < tkLen - maxDist) return 0;
+
+        const sig = tkSig || computeWordMask(token);
+        let wordCyr = (wCyr !== undefined && wCyr !== null) ? wCyr : null;
+        let wordLat = (wLat !== undefined && wLat !== null) ? wLat : null;
+        if (wordCyr === null || wordLat === null) {
+            const wSig = computeWordMask(word);
+            wordCyr = wSig.cyr;
+            wordLat = wSig.lat;
+        }
+        if ((sig.cyrCnt > maxDist && wordCyr === 0) || (sig.latCnt > maxDist && wordLat === 0)) return 0;
+        const missing = popcount32(sig.cyr & ~wordCyr) + popcount32(sig.lat & ~wordLat);
+        if (missing > maxDist) return 0;
+
+        if (Math.abs(wLen - tkLen) <= maxDist) {
+            const effMax = (wLen >= 5 || maxDist === 1) ? maxDist : 1;
+            if (missing <= effMax) {
+                const dFull = damerauLevenshteinMax(token, word, effMax);
+                if (dFull <= effMax) return dFull;
+            }
+        }
+        if (allowPrefix && wLen > tkLen) {
+            const prefMax = tkLen >= 7 ? 2 : 1;
+            if (missing <= prefMax) {
+                const dSame = damerauLevenshteinMax(token, word.slice(0, tkLen), prefMax);
+                if (dSame === 1) return 1;
+                const dPlus = damerauLevenshteinMax(token, word.slice(0, tkLen + 1), prefMax);
+                const bestPref = Math.min(dSame, dPlus);
+                if (bestPref <= prefMax) return bestPref;
+            }
+        }
+        return 0;
+    }
+
+    function scoreTokenAgainstTarget(token, normBlob, words, wordMasks, nameNorm, nameWords, nameWordMasks, sku, placeNorm, allowFuzzy, tokenSig) {
+        if (!token) return 0;
+        if (/^\d+$/.test(token) || token.length <= 2) {
+            if (sku === token) return 1000;
+            if (sku && sku.startsWith(token)) return 800;
+            if (nameNorm && nameNorm.includes(token)) return 550;
+            if (placeNorm && placeNorm.includes(token)) return 420;
+            if (normBlob && normBlob.includes(token)) return 320;
+            return 0;
+        }
+        if (nameNorm && nameNorm.includes(token)) {
+            const pos = nameNorm.indexOf(token);
+            if (pos === 0 || /[\s(,/-]/.test(nameNorm[pos - 1])) return 650;
+            return 550;
+        }
+        if (placeNorm && placeNorm.includes(token)) return 430;
+        if (normBlob && normBlob.includes(token)) return 330;
+
+        if (!allowFuzzy || /\d/.test(token) || token.length < 4) return 0;
+
+        const sig = tokenSig || computeWordMask(token);
+        let bestNameDist = 0;
+        if (Array.isArray(nameWords)) {
+            const nmCyr = nameWordMasks ? nameWordMasks.cyr : null;
+            const nmLat = nameWordMasks ? nameWordMasks.lat : null;
+            for (let i = 0; i < nameWords.length; i += 1) {
+                const d = wordMatchesTokenFuzzy(token, nameWords[i], true, sig, nmCyr ? nmCyr[i] : null, nmLat ? nmLat[i] : null);
+                if (d > 0 && (bestNameDist === 0 || d < bestNameDist)) {
+                    bestNameDist = d;
+                    if (bestNameDist === 1) break;
+                }
+            }
+        }
+        if (bestNameDist === 1) return 290;
+        if (bestNameDist === 2) return 190;
+
+        let bestDist = 0;
+        const wCyr = wordMasks ? wordMasks.cyr : null;
+        const wLat = wordMasks ? wordMasks.lat : null;
+        for (let i = 0; i < words.length; i += 1) {
+            const d = wordMatchesTokenFuzzy(token, words[i], true, sig, wCyr ? wCyr[i] : null, wLat ? wLat[i] : null);
+            if (d > 0 && (bestDist === 0 || d < bestDist)) {
+                bestDist = d;
+                if (bestDist === 1) break;
+            }
+        }
+        if (bestDist === 1) return 200;
+        if (bestDist === 2) return 120;
+        return 0;
+    }
+
+    function buildHighlightIndexMap(src) {
+        const chars1 = [];
+        const s1 = [];
+        const e1 = [];
+        for (let i = 0; i < src.length;) {
+            const ch = src[i];
+            if (ch >= '\uD800' && ch <= '\uDBFF' && i + 1 < src.length && src[i + 1] >= '\uDC00' && src[i + 1] <= '\uDFFF') {
+                chars1.push(src.slice(i, i + 2));
+                s1.push(i);
+                e1.push(i + 2);
+                i += 2;
+                continue;
+            }
+            let end = i + 1;
+            while (end < src.length && /[\u0300-\u036f]/.test(src[end])) end += 1;
+            const cluster = src.slice(i, end);
+            const nfcCluster = typeof cluster.normalize === 'function' ? cluster.normalize('NFC') : cluster;
+            const low = nfcCluster.toLowerCase().replace(/[\u0300-\u036f]/g, '').replace(/ё/g, 'е');
+            if (low) {
+                for (let k = 0; k < low.length; k += 1) {
+                    chars1.push(low[k]);
+                    s1.push(i);
+                    e1.push(end);
+                }
+            }
+            i = end;
+        }
+
+        let norm = '';
+        const mapStart = [];
+        const mapEnd = [];
+        for (let i = 0; i < chars1.length; i += 1) {
+            const c = chars1[i];
+            const prevOut = norm ? norm[norm.length - 1] : '';
+            if (c === ',' && prevOut >= '0' && prevOut <= '9' && i + 1 < chars1.length && chars1[i + 1] >= '0' && chars1[i + 1] <= '9') {
+                norm += '.';
+                mapStart.push(s1[i]);
+                mapEnd.push(e1[i]);
+                continue;
+            }
+            if (/\s/.test(c) && prevOut >= '0' && prevOut <= '9') {
+                let look = i + 1;
+                while (look < chars1.length && /\s/.test(chars1[look])) look += 1;
+                if (look < chars1.length && (chars1[look] === 'x' || chars1[look] === 'х' || chars1[look] === '×')) {
+                    let afterOp = look + 1;
+                    while (afterOp < chars1.length && /\s/.test(chars1[afterOp])) afterOp += 1;
+                    if (afterOp < chars1.length && chars1[afterOp] >= '0' && chars1[afterOp] <= '9') {
+                        norm += 'x';
+                        mapStart.push(s1[i]);
+                        mapEnd.push(e1[afterOp - 1]);
+                        i = afterOp - 1;
+                        continue;
+                    }
+                }
+            }
+            if ((c === 'х' || c === '×') && prevOut >= '0' && prevOut <= '9') {
+                let afterOp = i + 1;
+                while (afterOp < chars1.length && /\s/.test(chars1[afterOp])) afterOp += 1;
+                if (afterOp < chars1.length && chars1[afterOp] >= '0' && chars1[afterOp] <= '9') {
+                    norm += 'x';
+                    mapStart.push(s1[i]);
+                    mapEnd.push(e1[afterOp - 1]);
+                    i = afterOp - 1;
+                    continue;
+                }
+            }
+            norm += c;
+            mapStart.push(s1[i]);
+            mapEnd.push(e1[i]);
+        }
+        return { norm, mapStart, mapEnd };
+    }
+
+    function findHighlightRanges(rawText, queryTokens) {
+        const src = String(rawText || '');
+        const rawList = Array.isArray(queryTokens) ? queryTokens.filter(Boolean) : [];
+        if (!src || rawList.length === 0) return [];
+        const { norm, mapStart, mapEnd } = buildHighlightIndexMap(src);
+        if (!norm) return [];
+        const ranges = [];
+        const seenTk = new Set();
+
+        const pushMapped = (ns, ne) => {
+            if (ns < 0 || ne <= ns || ne > mapEnd.length) return;
+            const os = Math.max(0, Math.min(src.length, mapStart[ns]));
+            const oe = Math.max(0, Math.min(src.length, mapEnd[ne - 1]));
+            if (oe > os) ranges.push([os, oe]);
+        };
+
+        for (let i = 0; i < rawList.length && seenTk.size < 10; i += 1) {
+            const tk = normalizeSearchText(rawList[i]);
+            if (!tk || seenTk.has(tk)) continue;
+            seenTk.add(tk);
+            let matchedExact = false;
+            let from = 0;
+            while (from < norm.length) {
+                const idx = norm.indexOf(tk, from);
+                if (idx === -1) break;
+                pushMapped(idx, idx + tk.length);
+                matchedExact = true;
+                from = idx + tk.length;
+            }
+            if (!matchedExact && tk.length >= 4 && !/\d/.test(tk)) {
+                const wordRe = /[a-zа-я0-9]+/gi;
+                let m;
+                while ((m = wordRe.exec(norm)) !== null) {
+                    const w = m[0];
+                    if (wordMatchesTokenFuzzy(tk, w, true) > 0) {
+                        pushMapped(m.index, m.index + w.length);
+                    }
+                }
+            }
+        }
+
+        if (ranges.length <= 1) return ranges;
+        ranges.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+        const merged = [ranges[0].slice()];
+        for (let i = 1; i < ranges.length; i += 1) {
+            const cur = ranges[i];
+            const prev = merged[merged.length - 1];
+            if (cur[0] <= prev[1]) {
+                if (cur[1] > prev[1]) prev[1] = cur[1];
+            } else {
+                merged.push(cur.slice());
+            }
+        }
+        return merged;
     }
 
     function slugifyCategory(title) {
@@ -137,7 +522,6 @@
             if (gidMatch) gid = gidMatch[1];
         }
 
-        // Вариант опубликованной ссылки /spreadsheets/d/e/2PACX-.../pubhtml или /pub
         const pubMatch = parsed.pathname.match(/^(\/spreadsheets\/d\/e\/[^/]+)\/(pubhtml|pub)\b/);
         if (pubMatch) {
             const outUrl = new URL('https://docs.google.com' + pubMatch[1] + '/pub');
@@ -149,12 +533,10 @@
             return outUrl.toString();
         }
 
-        // Уже готовая export/gviz ссылка на CSV
         if (parsed.pathname.indexOf('/gviz/tq') !== -1 || parsed.pathname.indexOf('/export') !== -1) {
             return parsed.toString();
         }
 
-        // Обычная ссылка вида /spreadsheets/d/<ID>/edit#gid=123
         const sheetMatch = parsed.pathname.match(/^\/spreadsheets\/d\/([^/]+)/);
         if (sheetMatch && sheetMatch[1] !== 'e') {
             return 'https://docs.google.com/spreadsheets/d/' + sheetMatch[1] +
@@ -210,7 +592,7 @@
                 } else {
                     field += ch;
                 }
-            } else if (ch === '"') {
+            } else if (ch === '"' && field === '') {
                 inQuotes = true;
             } else if (ch === delimiter) {
                 row.push(field);
@@ -268,7 +650,7 @@
             if (!h) return;
             if (map.cat === -1 && /^(категори|раздел|category)/.test(h)) {
                 map.cat = idx;
-            } else if (map.sub === -1 && /^(подгрупп|групп|subgroup)/.test(h)) {
+            } else if (map.sub === -1 && /^(подгрупп|подраздел|групп|комплект|subgroup)/.test(h)) {
                 map.sub = idx;
             } else if (map.sku === -1 && /^(артикул|лм|sku|код)/.test(h)) {
                 map.sku = idx;
@@ -304,7 +686,7 @@
         if (hideMode === 'status') {
             return INACTIVE_STATUS_VALUES.has(val);
         }
-        return HIDE_VALUES.has(val) || val === 'нет';
+        return HIDE_VALUES.has(val);
     }
 
     function parseStepValue(rawStep, unit) {
@@ -317,6 +699,62 @@
             return { step: parsed, isWeight };
         }
         return { step: isUnitWeight ? 0.1 : 1, isWeight: isUnitWeight };
+    }
+
+    function evaluateStockEntry(item, entry) {
+        if (!entry || typeof entry !== 'object') {
+            return {
+                known: false,
+                unavailable: false,
+                inStock: false,
+                isZeroStock: false,
+                storeQty: 0,
+                tzQty: null,
+                whQty: 0,
+                dsQty: 0,
+                totalAvail: 0,
+                dsOnly: false,
+                livePrice: 0,
+                liveName: item ? item.name : '',
+                imageUrl: ''
+            };
+        }
+        const unavailable = Boolean(entry.unavailable);
+        const hasTz = entry.tz !== null && entry.tz !== undefined && Number.isFinite(Number(entry.tz));
+        const hasWh = entry.wh !== null && entry.wh !== undefined && Number.isFinite(Number(entry.wh));
+        const hasDs = entry.ds !== null && entry.ds !== undefined && Number.isFinite(Number(entry.ds));
+        const hasStock = entry.stock !== null && entry.stock !== undefined && Number.isFinite(Number(entry.stock));
+
+        const tzQty = hasTz ? Math.max(0, Number(entry.tz)) : null;
+        const whQty = hasWh ? Math.max(0, Number(entry.wh)) : 0;
+        const dsQty = hasDs ? Math.max(0, Number(entry.ds)) : 0;
+        const storeQty = (hasTz || hasWh)
+            ? (Math.max(0, tzQty || 0) + whQty)
+            : (hasStock ? Math.max(0, Number(entry.stock)) : 0);
+        const totalAvail = storeQty + dsQty;
+        const known = Boolean(unavailable || hasStock || hasTz || hasWh || hasDs);
+        const inStock = Boolean(known && !unavailable && totalAvail > 0);
+        const isZeroStock = Boolean(known && !inStock);
+        const dsOnly = Boolean(inStock && storeQty <= 0 && dsQty > 0);
+        const livePrice = Number(entry.price ?? entry.currentPrice) > 0 ? Number(entry.price ?? entry.currentPrice) : 0;
+        const liveName = String(entry.title || entry.name || '').trim() || (item ? item.name : '');
+        const imageUrl = sanitizeImageUrl(entry.imageUrl || entry.mediaMainPhoto || '');
+
+        return {
+            known,
+            unavailable,
+            inStock,
+            isZeroStock,
+            storeQty,
+            tzQty,
+            whQty,
+            dsQty,
+            totalAvail,
+            dsOnly,
+            livePrice,
+            liveName,
+            imageUrl
+        };
     }
 
     function buildCatalogModel(rawItems, imgManifest, explicitCategories) {
@@ -373,9 +811,10 @@
             const stepInfo = parseStepValue(it.step, unit);
             const isWeight = Boolean(it.isWeight) || stepInfo.isWeight;
             const step = Number.isFinite(Number(it.step)) && Number(it.step) > 0 ? Number(it.step) : stepInfo.step;
-            const defaultQty = Number.isFinite(Number(it.defaultQty)) && Number(it.defaultQty) > 0
-                ? Number(it.defaultQty)
-                : (isWeight ? 1 : 1);
+            const rawDef = Number(it.defaultQty);
+            const defaultQty = (Number.isFinite(rawDef) && rawDef > 0 && !(isWeight && step > 0 && step < 1 && rawDef === 1))
+                ? rawDef
+                : (isWeight && step > 0 && step < 1 ? step : 1);
 
             const note = cleanText(it.note);
             const tags = cleanText(it.tags);
@@ -386,6 +825,16 @@
             const explicitImg = sanitizeImageUrl(it.imageUrl);
             const fallbackImg = sanitizeImageUrl(manifest[sku] || '');
             const imageUrl = explicitImg || fallbackImg;
+
+            const searchBlob = [sku, name, note, catMap[catId].title, sub, tags, services.join(' ')].join(' ').toLowerCase();
+            const searchNorm = normalizeSearchText(searchBlob);
+            const fuzzyNorm = normalizeSearchText([name, note, sub, tags, services.join(' ')].join(' '));
+            const nameNorm = normalizeSearchText(name);
+            const nameWords = extractSearchWords(nameNorm);
+            const nameWordMasks = buildWordMasks(nameWords);
+            const placeNorm = normalizeSearchText(sub + ' ' + catMap[catId].title);
+            const searchWords = extractSearchWords(fuzzyNorm);
+            const searchWordMasks = buildWordMasks(searchWords);
 
             const normalizedItem = {
                 sku,
@@ -401,7 +850,14 @@
                 tags,
                 services,
                 imageUrl,
-                searchHaystack: [sku, name, note, catMap[catId].title, sub, tags, services.join(' ')].join(' ').toLowerCase()
+                searchHaystack: searchBlob,
+                searchNorm,
+                nameNorm,
+                nameWords,
+                nameWordMasks,
+                placeNorm,
+                searchWords,
+                searchWordMasks
             };
 
             items.push(normalizedItem);
@@ -460,7 +916,7 @@
                 note,
                 unit,
                 step: stepInfo.step,
-                defaultQty: 1,
+                defaultQty: (stepInfo.isWeight && stepInfo.step > 0 && stepInfo.step < 1) ? stepInfo.step : 1,
                 isWeight: stepInfo.isWeight,
                 tags,
                 services,
@@ -477,9 +933,41 @@
         const categories = (catalog && Array.isArray(catalog.categories)) ? catalog.categories : [];
         const activeCategory = opts.activeCategory || 'all';
         const activeSubgroup = opts.activeSubgroup || 'all';
-        const query = cleanText(opts.query).toLowerCase();
-        const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
-        const isSearchMode = tokens.length > 0;
+        const onlyWithService = Boolean(opts.onlyWithService);
+        const onlyInStock = Boolean(opts.onlyInStock);
+        const onlyInHall = Boolean(opts.onlyInHall);
+        const sortBy = String(opts.sortBy || 'default');
+        const stockMap = (opts.stockMap && typeof opts.stockMap === 'object') ? opts.stockMap : {};
+
+        const rawQueryStr = cleanText(opts.query);
+        const normalizedQuery = rawQueryStr ? normalizeSearchText(rawQueryStr) : '';
+        const rawTokens = normalizedQuery ? normalizedQuery.split(/\s+/).filter(Boolean) : [];
+        const seenTokenKeys = new Set();
+        const preparedTokens = [];
+
+        for (let i = 0; i < rawTokens.length && preparedTokens.length < 10; i += 1) {
+            const rawPiece = rawTokens[i];
+            const hasLatAndLayoutPunct = /[a-z]/i.test(rawPiece) && !/[а-яё]/i.test(rawPiece) && /[,.;'[\]]/.test(rawPiece);
+            const stripped = hasLatAndLayoutPunct
+                ? rawPiece.replace(/^[()/"'«»!?|+_=-]+|[()/"'«»!?|+_=-]+$/g, '')
+                : rawPiece.replace(/^[,.;:()[\]/"'«»!?|+_=-]+|[,.;:()[\]/"'«»!?|+_=-]+$/g, '');
+            const norm = hasLatAndLayoutPunct
+                ? stripped.replace(/^[,.;:[\]]+|[,.;:]+$/g, '')
+                : stripped;
+            if (!norm || /^[\s,.;:()[\]/"'«»!?|+_=-]+$/.test(norm)) continue;
+            const flipped = normalizeSearchText(flipKeyboardLayout(stripped)).replace(/^[,.;:()[\]/"'«»!?|+_=-]+|[,.;:()[\]/"'«»!?|+_=-]+$/g, '');
+            if (seenTokenKeys.has(norm)) continue;
+            seenTokenKeys.add(norm);
+            preparedTokens.push({
+                raw: rawPiece,
+                norm,
+                flipped: (flipped && flipped !== norm) ? flipped : '',
+                normSig: computeWordMask(norm),
+                flippedSig: (flipped && flipped !== norm) ? computeWordMask(flipped) : null
+            });
+        }
+
+        const isSearchMode = preparedTokens.length > 0;
         const isFavCat = activeCategory === FAVORITES_CAT_ID;
         const searchInScope = Boolean(opts.searchInScope);
         const isScopedSearch = Boolean(isSearchMode && searchInScope && activeCategory !== 'all');
@@ -490,6 +978,16 @@
             opts.favoriteSkus.forEach((s) => { const c = cleanText(s); if (c) favSet.add(c); });
         }
 
+        const passesFilters = (it) => {
+            if (onlyWithService && !(Array.isArray(it.services) && it.services.length > 0)) return false;
+            if (onlyInStock || onlyInHall) {
+                const st = evaluateStockEntry(it, stockMap[it.sku]);
+                if (onlyInStock && st.known && !st.inStock) return false;
+                if (onlyInHall && st.known && !(st.storeQty > 0)) return false;
+            }
+            return true;
+        };
+
         const catCounts = Object.create(null);
         const allSeen = new Set();
         const favSeen = new Set();
@@ -499,6 +997,7 @@
             catSeen[c.id] = new Set();
         });
         items.forEach((it) => {
+            if (!passesFilters(it)) return;
             allSeen.add(it.sku);
             if (favSet.has(it.sku)) favSeen.add(it.sku);
             if (!catSeen[it.cat]) catSeen[it.cat] = new Set();
@@ -510,25 +1009,22 @@
             catCounts[cid] = catSeen[cid].size;
         });
 
-        let pool = items;
+        let pool = [];
         const subgroupSet = new Set();
         if (isSearchMode && !isScopedSearch) {
             const seenSearchSkus = new Set();
-            pool = items.filter((it) => {
-                if (!tokens.every((tk) => it.searchHaystack.indexOf(tk) !== -1)) return false;
-                if (seenSearchSkus.has(it.sku)) return false;
+            items.forEach((it) => {
+                if (seenSearchSkus.has(it.sku)) return;
                 seenSearchSkus.add(it.sku);
-                return true;
+                pool.push(it);
             });
         } else if (isScopedSearch) {
             if (isFavCat) {
-                const seenFavSearch = new Set();
-                pool = items.filter((it) => {
-                    if (!favSet.has(it.sku)) return false;
-                    if (!tokens.every((tk) => it.searchHaystack.indexOf(tk) !== -1)) return false;
-                    if (seenFavSearch.has(it.sku)) return false;
-                    seenFavSearch.add(it.sku);
-                    return true;
+                const seenFav = new Set();
+                items.forEach((it) => {
+                    if (!favSet.has(it.sku) || seenFav.has(it.sku)) return;
+                    seenFav.add(it.sku);
+                    pool.push(it);
                 });
             } else {
                 const catPool = items.filter((it) => it.cat === activeCategory);
@@ -536,60 +1032,162 @@
                 const useSub = activeSubgroup !== 'all' && subgroupSet.has(activeSubgroup);
                 const subPool = useSub ? catPool.filter((it) => it.sub === activeSubgroup) : catPool;
                 const seenScoped = new Set();
-                pool = subPool.filter((it) => {
-                    if (!tokens.every((tk) => it.searchHaystack.indexOf(tk) !== -1)) return false;
+                subPool.forEach((it) => {
                     if (!useSub) {
-                        if (seenScoped.has(it.sku)) return false;
+                        if (seenScoped.has(it.sku)) return;
                         seenScoped.add(it.sku);
                     }
-                    return true;
+                    pool.push(it);
                 });
             }
         } else if (isFavCat) {
             const seenFav = new Set();
-            pool = items.filter((it) => {
-                if (!favSet.has(it.sku) || seenFav.has(it.sku)) return false;
+            items.forEach((it) => {
+                if (!favSet.has(it.sku) || seenFav.has(it.sku)) return;
                 seenFav.add(it.sku);
-                return true;
+                pool.push(it);
             });
         } else if (activeCategory !== 'all') {
             pool = items.filter((it) => it.cat === activeCategory);
             pool.forEach((it) => subgroupSet.add(it.sub));
         } else {
-            const seenAllSkus = new Set();
-            pool = items.filter((it) => {
-                if (seenAllSkus.has(it.sku)) return false;
-                seenAllSkus.add(it.sku);
-                return true;
+            const seenAll = new Set();
+            items.forEach((it) => {
+                if (seenAll.has(it.sku)) return;
+                seenAll.add(it.sku);
+                pool.push(it);
             });
         }
 
-        let visibleItems = pool;
+        let visibleItems = pool.filter(passesFilters);
         if (!isSearchMode && !isFavCat && activeSubgroup !== 'all' && subgroupSet.has(activeSubgroup)) {
-            visibleItems = pool.filter((it) => it.sub === activeSubgroup);
+            visibleItems = visibleItems.filter((it) => it.sub === activeSubgroup);
         }
 
-        const sectionOrder = [];
-        const sectionBuckets = Object.create(null);
-        visibleItems.forEach((it) => {
-            const secTitle = (isFavCat || activeCategory === 'all' || (isSearchMode && !isScopedSearch)) ? it.catTitle : it.sub;
-            if (!sectionBuckets[secTitle]) {
-                sectionBuckets[secTitle] = [];
-                sectionOrder.push(secTitle);
+        const tokenDirectWins = preparedTokens.map(() => 0);
+        const tokenFlipWins = preparedTokens.map(() => 0);
+        let usedFuzzy = false;
+        let searchScores = null;
+
+        if (isSearchMode) {
+            searchScores = new Map();
+            const scored = [];
+            visibleItems.forEach((it, idx) => {
+                let totalScore = 0;
+                let rowFuzzy = false;
+                const usedFlips = [];
+                for (let tIdx = 0; tIdx < preparedTokens.length; tIdx += 1) {
+                    const tkObj = preparedTokens[tIdx];
+                    let sc = scoreTokenAgainstTarget(tkObj.norm, it.searchNorm, it.searchWords, it.searchWordMasks, it.nameNorm, it.nameWords, it.nameWordMasks, it.sku, it.placeNorm, false, tkObj.normSig);
+                    let viaFlip = false;
+                    if (sc === 0 && tkObj.flipped) {
+                        const exactFlipSc = scoreTokenAgainstTarget(tkObj.flipped, it.searchNorm, it.searchWords, it.searchWordMasks, it.nameNorm, it.nameWords, it.nameWordMasks, it.sku, it.placeNorm, false, tkObj.flippedSig);
+                        if (exactFlipSc > 0) {
+                            sc = Math.max(310, exactFlipSc - 10);
+                            viaFlip = true;
+                        }
+                    }
+                    if (sc === 0) {
+                        sc = scoreTokenAgainstTarget(tkObj.norm, it.searchNorm, it.searchWords, it.searchWordMasks, it.nameNorm, it.nameWords, it.nameWordMasks, it.sku, it.placeNorm, true, tkObj.normSig);
+                        if (sc > 0) rowFuzzy = true;
+                    }
+                    if (sc === 0 && tkObj.flipped) {
+                        const fuzzyFlipSc = scoreTokenAgainstTarget(tkObj.flipped, it.searchNorm, it.searchWords, it.searchWordMasks, it.nameNorm, it.nameWords, it.nameWordMasks, it.sku, it.placeNorm, true, tkObj.flippedSig);
+                        if (fuzzyFlipSc > 0) {
+                            sc = Math.max(100, fuzzyFlipSc - 15);
+                            viaFlip = true;
+                            rowFuzzy = true;
+                        }
+                    }
+                    if (sc === 0) return;
+                    totalScore += sc;
+                    usedFlips.push(viaFlip);
+                }
+                for (let tIdx = 0; tIdx < preparedTokens.length; tIdx += 1) {
+                    if (usedFlips[tIdx]) tokenFlipWins[tIdx] += 1;
+                    else tokenDirectWins[tIdx] += 1;
+                }
+                if (rowFuzzy) usedFuzzy = true;
+                searchScores.set(it, totalScore);
+                scored.push({ it, totalScore, idx });
+            });
+            scored.sort((a, b) => (b.totalScore - a.totalScore) || (a.idx - b.idx));
+            visibleItems = scored.map((s) => s.it);
+        }
+
+        const highlightTokens = [];
+        const resolvedWords = [];
+        let anyFlipped = false;
+        preparedTokens.forEach((tkObj, idx) => {
+            if (tokenFlipWins[idx] > tokenDirectWins[idx] && tkObj.flipped) {
+                anyFlipped = true;
+                highlightTokens.push(tkObj.flipped);
+                resolvedWords.push(tkObj.flipped);
+            } else {
+                highlightTokens.push(tkObj.norm);
+                resolvedWords.push(tkObj.norm);
             }
-            sectionBuckets[secTitle].push(it);
         });
 
-        const sections = sectionOrder.map((title) => ({
-            title,
-            isKit: !isSearchMode && !isFavCat && activeCategory !== 'all' && /^комплект(?:\s|$)/i.test(title),
-            items: sectionBuckets[title]
-        }));
+        let sections;
+        if (sortBy !== 'default' && visibleItems.length > 0 && SORT_SECTION_TITLES[sortBy]) {
+            const sorted = visibleItems.slice().sort((a, b) => {
+                if (sortBy === 'name_asc') {
+                    return a.name.localeCompare(b.name, 'ru');
+                }
+                const sa = evaluateStockEntry(a, stockMap[a.sku]);
+                const sb = evaluateStockEntry(b, stockMap[b.sku]);
+                if (sortBy === 'stock_desc') {
+                    if (sa.known !== sb.known) return sa.known ? -1 : 1;
+                    if (sb.totalAvail !== sa.totalAvail) return sb.totalAvail - sa.totalAvail;
+                    return a.name.localeCompare(b.name, 'ru');
+                }
+                if (sortBy === 'price_asc') {
+                    const pa = sa.livePrice > 0 ? sa.livePrice : Number.POSITIVE_INFINITY;
+                    const pb = sb.livePrice > 0 ? sb.livePrice : Number.POSITIVE_INFINITY;
+                    if (pa !== pb) return pa - pb;
+                    return a.name.localeCompare(b.name, 'ru');
+                }
+                if (sortBy === 'price_desc') {
+                    if (sb.livePrice !== sa.livePrice) return sb.livePrice - sa.livePrice;
+                    return a.name.localeCompare(b.name, 'ru');
+                }
+                return 0;
+            });
+            visibleItems = sorted;
+            sections = [{
+                title: SORT_SECTION_TITLES[sortBy],
+                isKit: false,
+                items: sorted
+            }];
+        } else {
+            const sectionOrder = [];
+            const sectionBuckets = Object.create(null);
+            visibleItems.forEach((it) => {
+                const secTitle = (isFavCat || activeCategory === 'all' || (isSearchMode && !isScopedSearch)) ? it.catTitle : it.sub;
+                if (!sectionBuckets[secTitle]) {
+                    sectionBuckets[secTitle] = [];
+                    sectionOrder.push(secTitle);
+                }
+                sectionBuckets[secTitle].push(it);
+            });
+            sections = sectionOrder.map((title) => ({
+                title,
+                isKit: !isSearchMode && !isFavCat && activeCategory !== 'all' && /^комплект(?:\s|$)/i.test(title),
+                items: sectionBuckets[title]
+            }));
+        }
 
         return {
             isSearchMode,
             searchInScope: isScopedSearch,
             isFavoritesView: Boolean(isFavCat && !isSearchMode),
+            searchMeta: {
+                isSearchMode,
+                highlightTokens,
+                flippedQuery: anyFlipped ? resolvedWords.join(' ') : '',
+                usedFuzzy: Boolean(isSearchMode && usedFuzzy)
+            },
             catCounts,
             subgroups: (!isFavCat && activeCategory !== 'all' && (!isSearchMode || isScopedSearch)) ? Array.from(subgroupSet) : [],
             visibleItems,
@@ -782,6 +1380,10 @@
         detectCsvDelimiter,
         parseCsv,
         roundQty,
+        shouldSkipRow,
+        evaluateStockEntry,
+        flipKeyboardLayout,
+        findHighlightRanges,
         buildCatalogModel,
         rowsToCatalog,
         filterCatalog,
@@ -815,6 +1417,8 @@
     const CSV_CACHE_STORAGE_KEY = 'hc_catalog_csv_cache_v1';
     const ACCESS_KEY_STORAGE_KEY = 'hc_access_key_v1';
     const ECSV_STORAGE_KEY = 'hc_ecsv_v1';
+    const LEFLOW_BRIDGE_CHANNEL = 'leflow-catalog-bridge-v1';
+    const LEFLOW_STORE_OVERRIDE_KEY = 'hc_leflow_store_override_v1';
 
     function createSvgEl(tag, attrs) {
         const el = document.createElementNS(SVG_NS, tag);
@@ -891,6 +1495,37 @@
         return svg;
     }
 
+    function appendHighlightedText(parentEl, rawText, tokens) {
+        const text = String(rawText || '');
+        if (!text) return;
+        if (!Array.isArray(tokens) || tokens.length === 0) {
+            parentEl.textContent = text;
+            return;
+        }
+        const ranges = Core.findHighlightRanges(text, tokens);
+        if (!ranges || ranges.length === 0) {
+            parentEl.textContent = text;
+            return;
+        }
+        parentEl.textContent = '';
+        let pos = 0;
+        for (let i = 0; i < ranges.length; i += 1) {
+            const start = ranges[i][0];
+            const end = ranges[i][1];
+            if (start > pos) {
+                parentEl.appendChild(document.createTextNode(text.slice(pos, start)));
+            }
+            const mark = document.createElement('mark');
+            mark.className = 'hc-mark';
+            mark.textContent = text.slice(start, end);
+            parentEl.appendChild(mark);
+            pos = end;
+        }
+        if (pos < text.length) {
+            parentEl.appendChild(document.createTextNode(text.slice(pos)));
+        }
+    }
+
     function normalizeFavoriteSkus(raw) {
         let parsed = raw;
         if (typeof raw === 'string') {
@@ -921,7 +1556,7 @@
         try {
             storage.setItem(key, val);
         } catch (err) {
-            // Игнорируем ограничения квоты/приватного режима
+            // Игнорируем ограничения приватного режима или квоты
         }
     }
 
@@ -957,6 +1592,21 @@
         return hh + ':' + mm;
     }
 
+    function formatPriceRub(price) {
+        const num = Number(price);
+        if (!Number.isFinite(num) || !(num > 0)) return '';
+        const rounded = Math.round(num * 100) / 100;
+        const formatted = Number.isInteger(rounded)
+            ? rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')
+            : rounded.toFixed(2).replace('.', ',');
+        return formatted + ' ₽';
+    }
+
+    function formatQtyNum(val) {
+        const num = Math.round((Number(val) || 0) * 100) / 100;
+        return Number.isInteger(num) ? String(num) : String(num).replace('.', ',');
+    }
+
     async function decryptBundleWithKey(bundleToken, key) {
         const subtle = root.crypto && root.crypto.subtle;
         if (!subtle) {
@@ -985,7 +1635,7 @@
             u.hash = nextHash ? '#' + nextHash : '';
             root.history.replaceState(null, '', u.toString());
         } catch (err) {
-            // Ignore history restrictions
+            // Игнорируем ограничения history API
         }
     }
 
@@ -1083,6 +1733,12 @@
             backLabel: document.getElementById('hc-back-label'),
             title: document.getElementById('hc-title'),
             subtitle: document.getElementById('hc-subtitle'),
+            leflowWrap: document.getElementById('hc-leflow-wrap'),
+            leflowCityBtn: document.getElementById('hc-leflow-city-btn'),
+            leflowCityLabel: document.getElementById('hc-leflow-city-label'),
+            leflowCityPopover: document.getElementById('hc-leflow-city-popover'),
+            leflowCitySearch: document.getElementById('hc-leflow-city-search'),
+            leflowCityList: document.getElementById('hc-leflow-city-list'),
             sourceBadge: document.getElementById('hc-source-badge'),
             refreshBtn: document.getElementById('hc-refresh-btn'),
             themeBtn: document.getElementById('hc-theme-btn'),
@@ -1094,10 +1750,18 @@
             matchCounter: document.getElementById('hc-match-counter'),
             catTabs: document.getElementById('hc-cat-tabs'),
             subChips: document.getElementById('hc-sub-chips'),
+            filterServiceBtn: document.getElementById('hc-filter-service-btn'),
+            filterInStockBtn: document.getElementById('hc-filter-instock-btn'),
+            filterHallBtn: document.getElementById('hc-filter-hall-btn'),
+            sortWrap: document.getElementById('hc-sort-wrap'),
+            sortSelect: document.getElementById('hc-sort-select'),
+            searchHint: document.getElementById('hc-search-hint'),
             main: document.getElementById('hc-catalog-main'),
+            scrollTopBtn: document.getElementById('hc-scroll-top-btn'),
             openListBtn: document.getElementById('hc-open-list-btn'),
             selectedCount: document.getElementById('hc-selected-count'),
             dockSummary: document.getElementById('hc-dock-summary'),
+            createCartBtn: document.getElementById('hc-create-cart-btn'),
             copyTabBtn: document.getElementById('hc-copy-tab-btn'),
             copySkuBtn: document.getElementById('hc-copy-sku-btn'),
             clearListBtn: document.getElementById('hc-clear-list-btn'),
@@ -1107,11 +1771,18 @@
             modalClearBtn: document.getElementById('hc-modal-clear-btn'),
             modalCopySkuBtn: document.getElementById('hc-modal-copy-sku-btn'),
             modalCopyTabBtn: document.getElementById('hc-modal-copy-tab-btn'),
+            modalCreateCartBtn: document.getElementById('hc-modal-create-cart-btn'),
             lightboxModal: document.getElementById('hc-lightbox-modal'),
             lightboxSub: document.getElementById('hc-lightbox-sub'),
             lightboxTitle: document.getElementById('hc-lightbox-title'),
             lightboxCloseBtn: document.getElementById('hc-lightbox-close-btn'),
             lightboxImg: document.getElementById('hc-lightbox-img'),
+            lightboxImgFallback: document.getElementById('hc-lightbox-img-fallback'),
+            lightboxPrev: document.getElementById('hc-lightbox-prev'),
+            lightboxNext: document.getElementById('hc-lightbox-next'),
+            lightboxCounter: document.getElementById('hc-lightbox-counter'),
+            lightboxStrip: document.getElementById('hc-lightbox-strip'),
+            lightboxLiveMeta: document.getElementById('hc-lightbox-live-meta'),
             lightboxNote: document.getElementById('hc-lightbox-note'),
             lightboxSkuBtn: document.getElementById('hc-lightbox-sku-btn'),
             lightboxFavBtn: document.getElementById('hc-lightbox-fav-btn'),
@@ -1182,15 +1853,45 @@
             activeSubgroup: 'all',
             query: '',
             searchInScope: false,
+            onlyWithService: false,
+            onlyInStock: false,
+            onlyInHall: false,
+            sortBy: 'default',
             favorites: new Set(normalizeFavoriteSkus(safeStorageGet(root.localStorage, FAVORITES_STORAGE_KEY))),
             selected: Object.create(null),
+            pendingSavedSelection: Object.create(null),
+            stockMap: Object.create(null),
+            stockInFlight: new Set(),
+            stockQueue: new Set(),
+            stockQueueTimer: null,
+            prefetchTimer: null,
+            lastVisibleItems: [],
+            cardObserver: null,
             lightboxSku: '',
+            lightboxGallery: [],
+            lightboxIndex: 0,
+            lightboxGallerySeq: 0,
             searchTimer: null,
+            scrollTimer: null,
             verifiedSetup: null,
-            setupEncryptSeq: 0
+            setupEncryptSeq: 0,
+            leflow: {
+                connected: false,
+                helloInFlight: false,
+                creatingCart: false,
+                version: '',
+                authExpired: false,
+                storeId: '115',
+                storeName: 'Ижевск',
+                regionId: '',
+                isOverridden: false,
+                stores: [],
+                reqSeq: 0,
+                pending: new Map(),
+                cityPopoverOpen: false
+            }
         };
 
-        // Шапка из расшифрованных метаданных
         if (meta.siteTitle) {
             dom.title.textContent = Core.cleanText(meta.siteTitle);
             document.title = Core.cleanText(meta.siteTitle);
@@ -1216,7 +1917,7 @@
             dom.toastRegion.appendChild(toast);
             setTimeout(() => {
                 if (toast.parentNode) toast.parentNode.removeChild(toast);
-            }, 2400);
+            }, 2600);
         }
 
         function applyTheme(theme) {
@@ -1233,17 +1934,20 @@
             : (savedTheme || (cfg.DEFAULT_THEME === 'dark' ? 'dark' : 'light'));
         applyTheme(initialTheme);
 
-        // Восстанавливаем список выбранных позиций из sessionStorage
+        // Восстанавливаем выбранные позиции; новинки из живой таблицы подхватим в applyCsvText
         try {
             const rawSel = safeStorageGet(root.sessionStorage, SELECTION_STORAGE_KEY);
             if (rawSel) {
                 const parsedSel = JSON.parse(rawSel);
                 if (parsedSel && typeof parsedSel === 'object') {
                     Object.keys(parsedSel).forEach((sku) => {
-                        const item = state.catalog.itemsBySku[sku];
                         const qty = Number(parsedSel[sku]);
-                        if (item && qty > 0) {
+                        if (!(qty > 0)) return;
+                        const item = state.catalog.itemsBySku[sku];
+                        if (item) {
                             state.selected[sku] = Core.roundQty(qty, item.isWeight);
+                        } else if (/^\d{8}$/.test(sku)) {
+                            state.pendingSavedSelection[sku] = qty;
                         }
                     });
                 }
@@ -1253,7 +1957,8 @@
         }
 
         function persistSelection() {
-            safeStorageSet(root.sessionStorage, SELECTION_STORAGE_KEY, JSON.stringify(state.selected));
+            const payload = Object.assign({}, state.pendingSavedSelection, state.selected);
+            safeStorageSet(root.sessionStorage, SELECTION_STORAGE_KEY, JSON.stringify(payload));
         }
 
         function persistFavorites() {
@@ -1273,6 +1978,31 @@
             const lbl = document.createElement('span');
             lbl.textContent = isFav ? 'В избранном' : 'В избранное';
             dom.lightboxFavBtn.appendChild(lbl);
+        }
+
+        function syncLightboxAddBtn() {
+            if (!dom.lightboxAddBtn || !state.lightboxSku) return;
+            const item = state.catalog.itemsBySku[state.lightboxSku];
+            if (!item) return;
+            const qty = Number(state.selected[item.sku]) || 0;
+            dom.lightboxAddBtn.classList.toggle('is-in-list', qty > 0);
+            if (qty > 0) {
+                dom.lightboxAddBtn.textContent = 'В списке: ' + formatQtyNum(qty) + ' ' + item.unit + ' (+' + formatQtyNum(item.step) + ')';
+            } else {
+                dom.lightboxAddBtn.textContent = '+ В список';
+            }
+        }
+
+        function syncAllKitButtons() {
+            const kitBtns = dom.main.querySelectorAll('.hc-kit-btn[data-kit-skus]');
+            kitBtns.forEach((btn) => {
+                const rawSkus = String(btn.getAttribute('data-kit-skus') || '').split(',').filter(Boolean);
+                if (rawSkus.length === 0) return;
+                const allAdded = rawSkus.every((sku) => (Number(state.selected[sku]) || 0) > 0);
+                btn.classList.toggle('is-added', allAdded);
+                btn.textContent = allAdded ? '✓ В комплекте' : '+ Весь комплект';
+                btn.title = allAdded ? 'Убрать весь комплект из списка' : 'Добавить весь комплект целиком в список';
+            });
         }
 
         function updateCardFavButtons(sku) {
@@ -1334,6 +2064,69 @@
             return Core.sanitizeExternalUrl(tpl.replace('{sku}', encodeURIComponent(sku)), '');
         }
 
+        function buildLiveMetaElements(item, container) {
+            while (container.firstChild) container.removeChild(container.firstChild);
+            if (!state.leflow.connected) {
+                container.hidden = true;
+                return;
+            }
+            const raw = state.stockMap[item.sku];
+            const st = Core.evaluateStockEntry(item, raw);
+
+            if (!st.known) {
+                if (state.leflow.authExpired) {
+                    container.hidden = true;
+                    return;
+                }
+                container.hidden = false;
+                const loadEl = document.createElement('span');
+                loadEl.className = 'hc-stock-badge is-loading';
+                loadEl.textContent = 'Проверяем остаток...';
+                container.appendChild(loadEl);
+                return;
+            }
+
+            container.hidden = false;
+            if (st.livePrice > 0) {
+                const priceEl = document.createElement('span');
+                priceEl.className = 'hc-price-badge';
+                priceEl.textContent = formatPriceRub(st.livePrice);
+                container.appendChild(priceEl);
+            }
+
+            const stockEl = document.createElement('span');
+            stockEl.className = 'hc-stock-badge';
+            if (st.unavailable || !st.inStock) {
+                stockEl.classList.add('is-zero');
+                stockEl.textContent = st.unavailable ? 'Нет в продаже (№' + state.leflow.storeId + ')' : 'Нет в наличии (0)';
+            } else if (st.dsOnly) {
+                stockEl.classList.add('is-ds');
+                stockEl.textContent = 'Даркстор: ' + formatQtyNum(st.dsQty) + ' ' + item.unit;
+            } else {
+                stockEl.classList.add('is-tz');
+                const parts = [];
+                if (st.tzQty !== null) parts.push('ТЗ ' + formatQtyNum(st.tzQty));
+                if (st.whQty > 0) parts.push('Скл ' + formatQtyNum(st.whQty));
+                if (parts.length === 0) parts.push('Маг ' + formatQtyNum(st.storeQty));
+                if (st.dsQty > 0) parts.push('ДС ' + formatQtyNum(st.dsQty));
+                stockEl.textContent = parts.join(' · ');
+            }
+            container.appendChild(stockEl);
+        }
+
+        function patchCardLiveStock(sku) {
+            const item = state.catalog.itemsBySku[sku];
+            if (!item) return;
+            const cards = dom.main.querySelectorAll('.hc-card[data-sku="' + sku + '"]');
+            cards.forEach((card) => {
+                const liveRow = card.querySelector('.hc-card-live-row');
+                if (liveRow) buildLiveMetaElements(item, liveRow);
+            });
+            if (state.lightboxSku === sku && !dom.lightboxModal.hidden && dom.lightboxLiveMeta) {
+                buildLiveMetaElements(item, dom.lightboxLiveMeta);
+            }
+        }
+
         function createActionsControl(item, qty) {
             const wrap = document.createElement('div');
             wrap.className = 'hc-card-actions';
@@ -1352,7 +2145,7 @@
 
                 const valEl = document.createElement('span');
                 valEl.className = 'hc-step-val';
-                valEl.textContent = qty + ' ' + item.unit;
+                valEl.textContent = formatQtyNum(qty) + ' ' + item.unit;
 
                 const plusBtn = document.createElement('button');
                 plusBtn.type = 'button';
@@ -1378,7 +2171,7 @@
             return wrap;
         }
 
-        function createCardElement(item) {
+        function createCardElement(item, highlightTokens) {
             const qty = Number(state.selected[item.sku]) || 0;
             const card = document.createElement('article');
             card.className = 'hc-card' + (qty > 0 ? ' is-selected' : '');
@@ -1426,7 +2219,7 @@
 
             const titleEl = document.createElement('h3');
             titleEl.className = 'hc-card-title';
-            titleEl.textContent = item.name;
+            appendHighlightedText(titleEl, item.name, highlightTokens);
             titleEl.title = item.name;
             cardHead.appendChild(titleEl);
 
@@ -1447,9 +2240,14 @@
             if (item.note) {
                 const noteEl = document.createElement('p');
                 noteEl.className = 'hc-card-note';
-                noteEl.textContent = item.note;
+                appendHighlightedText(noteEl, item.note, highlightTokens);
                 body.appendChild(noteEl);
             }
+
+            const liveRow = document.createElement('div');
+            liveRow.className = 'hc-card-live-row';
+            buildLiveMetaElements(item, liveRow);
+            body.appendChild(liveRow);
 
             if (Array.isArray(item.services) && item.services.length > 0) {
                 const srvEl = document.createElement('div');
@@ -1472,7 +2270,7 @@
             skuBtn.title = 'Кликни, чтобы скопировать артикул';
             skuBtn.appendChild(createCopyMiniIcon());
             const skuTxt = document.createElement('span');
-            skuTxt.textContent = item.sku;
+            appendHighlightedText(skuTxt, item.sku, highlightTokens);
             skuBtn.appendChild(skuTxt);
             badges.appendChild(skuBtn);
 
@@ -1517,10 +2315,21 @@
             dom.copySkuBtn.disabled = count === 0;
             dom.clearListBtn.disabled = count === 0;
 
+            if (dom.createCartBtn) {
+                dom.createCartBtn.hidden = !state.leflow.connected;
+                dom.createCartBtn.disabled = count === 0 || state.leflow.creatingCart;
+                dom.createCartBtn.textContent = state.leflow.creatingCart ? 'Создаём корзину...' : 'В корзину Магпортала';
+            }
+            if (dom.modalCreateCartBtn) {
+                dom.modalCreateCartBtn.hidden = !state.leflow.connected;
+                dom.modalCreateCartBtn.disabled = count === 0 || state.leflow.creatingCart;
+                dom.modalCreateCartBtn.textContent = state.leflow.creatingCart ? 'Создаём корзину...' : 'В корзину Магпортала';
+            }
+
             if (count === 0) {
                 dom.dockSummary.textContent = 'Выбери позиции кнопкой + или кликни по артикулу, чтобы скопировать';
             } else {
-                const sample = selectedSkus.slice(0, 3).map((sku) => sku + ' (' + state.selected[sku] + ')').join(', ');
+                const sample = selectedSkus.slice(0, 3).map((sku) => sku + ' (' + formatQtyNum(state.selected[sku]) + ')').join(', ');
                 const tail = count > 3 ? ' и ещё ' + (count - 3) : '';
                 dom.dockSummary.textContent = 'Выбрано поз.: ' + count + ' - ' + sample + tail;
             }
@@ -1533,6 +2342,9 @@
             dom.modalClearBtn.disabled = selectedSkus.length === 0;
             dom.modalCopySkuBtn.disabled = selectedSkus.length === 0;
             dom.modalCopyTabBtn.disabled = selectedSkus.length === 0;
+            if (dom.modalCreateCartBtn) {
+                dom.modalCreateCartBtn.disabled = selectedSkus.length === 0 || state.leflow.creatingCart;
+            }
 
             if (selectedSkus.length === 0) {
                 const empty = document.createElement('div');
@@ -1565,7 +2377,9 @@
 
                 const metaEl = document.createElement('div');
                 metaEl.className = 'hc-list-row-sku';
-                metaEl.textContent = 'Арт. ' + item.sku + ' · ' + item.catTitle;
+                const st = state.leflow.connected ? Core.evaluateStockEntry(item, state.stockMap[sku]) : null;
+                const pricePart = (st && st.livePrice > 0) ? ' · ' + formatPriceRub(st.livePrice) : '';
+                metaEl.textContent = 'Арт. ' + item.sku + ' · ' + item.catTitle + pricePart;
 
                 info.appendChild(nameEl);
                 info.appendChild(metaEl);
@@ -1594,6 +2408,151 @@
             dom.listBody.appendChild(preview);
         }
 
+        function disconnectCardObserver() {
+            if (state.cardObserver) {
+                try { state.cardObserver.disconnect(); } catch (_) {}
+                state.cardObserver = null;
+            }
+        }
+
+        function queueSkuForStock(sku) {
+            if (!state.leflow.connected || state.leflow.authExpired || document.hidden) return;
+            if (!sku || state.stockMap[sku] || state.stockInFlight.has(sku)) return;
+            state.stockQueue.add(sku);
+            if (!state.stockQueueTimer) {
+                state.stockQueueTimer = setTimeout(flushStockQueue, 95);
+            }
+        }
+
+        function scheduleVisiblePrefetch() {
+            if (state.prefetchTimer) {
+                clearTimeout(state.prefetchTimer);
+                state.prefetchTimer = null;
+            }
+            if (!state.leflow.connected || state.leflow.authExpired || document.hidden) return;
+            const needPrefetch = state.onlyInStock || state.onlyInHall || (state.sortBy === 'stock_desc' || state.sortBy === 'price_asc' || state.sortBy === 'price_desc');
+            if (!needPrefetch) return;
+            const unknown = [];
+            for (let i = 0; i < state.lastVisibleItems.length && unknown.length < 20; i += 1) {
+                const s = state.lastVisibleItems[i].sku;
+                if (!state.stockMap[s] && !state.stockInFlight.has(s) && !state.stockQueue.has(s)) {
+                    unknown.push(s);
+                }
+            }
+            if (unknown.length === 0) return;
+            state.prefetchTimer = setTimeout(() => {
+                state.prefetchTimer = null;
+                unknown.forEach((s) => state.stockQueue.add(s));
+                flushStockQueue();
+            }, 220);
+        }
+
+        function syncLeflowHeaderUi() {
+            if (!dom.leflowWrap) return;
+            dom.leflowWrap.hidden = !state.leflow.connected;
+            if (dom.filterInStockBtn) dom.filterInStockBtn.hidden = !state.leflow.connected;
+            if (dom.filterHallBtn) dom.filterHallBtn.hidden = !state.leflow.connected;
+            if (dom.sortWrap) dom.sortWrap.hidden = !state.leflow.connected;
+            renderDock();
+            if (!state.leflow.connected) return;
+
+            dom.leflowCityBtn.classList.toggle('is-auth-warn', Boolean(state.leflow.authExpired));
+            if (state.leflow.authExpired) {
+                dom.leflowCityLabel.textContent = 'ЛеФлоу · войди в Магпортал';
+                dom.leflowCityBtn.title = 'Открой или обнови вкладку Магпортала, затем нажми сюда для повтора';
+            } else {
+                const namePart = state.leflow.storeName ? (state.leflow.storeName + ' ') : '';
+                dom.leflowCityLabel.textContent = 'ЛеФлоу · ' + namePart + '№' + state.leflow.storeId;
+                dom.leflowCityBtn.title = 'Живые остатки и цены из ЛеФлоу. Кликни, чтобы сменить город или магазин';
+            }
+        }
+
+        async function flushStockQueue() {
+            state.stockQueueTimer = null;
+            if (!state.leflow.connected || state.leflow.authExpired || document.hidden) return;
+            const batch = [];
+            state.stockQueue.forEach((sku) => {
+                if (batch.length < 20 && !state.stockMap[sku] && !state.stockInFlight.has(sku)) {
+                    batch.push(sku);
+                }
+            });
+            batch.forEach((sku) => {
+                state.stockQueue.delete(sku);
+                state.stockInFlight.add(sku);
+            });
+            if (batch.length === 0) return;
+
+            const reqStoreId = state.leflow.storeId;
+            const res = await bridgeRequest('FETCH_STOCK_BATCH', {
+                skus: batch,
+                storeId: state.leflow.storeId,
+                regionId: state.leflow.regionId,
+                isOverridden: state.leflow.isOverridden,
+                forceRefresh: false
+            }, 14000);
+
+            batch.forEach((sku) => state.stockInFlight.delete(sku));
+            if (!state.leflow.connected || state.leflow.storeId !== reqStoreId) return;
+
+            if (res && res.authExpired) {
+                state.leflow.authExpired = true;
+                state.stockQueue.clear();
+                syncLeflowHeaderUi();
+                batch.forEach((sku) => patchCardLiveStock(sku));
+                return;
+            }
+
+            let sawZeroOrChange = false;
+            if (res && res.items && typeof res.items === 'object') {
+                Object.keys(res.items).forEach((sku) => {
+                    state.stockMap[sku] = res.items[sku];
+                    const st = Core.evaluateStockEntry(state.catalog.itemsBySku[sku], res.items[sku]);
+                    if (!st.inStock || !(st.storeQty > 0)) sawZeroOrChange = true;
+                    patchCardLiveStock(sku);
+                });
+            }
+
+            if ((state.onlyInStock || state.onlyInHall) && sawZeroOrChange) {
+                renderCatalog();
+            } else if (state.sortBy === 'stock_desc' || state.sortBy === 'price_asc' || state.sortBy === 'price_desc') {
+                if (state.stockQueue.size === 0) {
+                    renderCatalog();
+                }
+            }
+
+            if (state.stockQueue.size > 0) {
+                state.stockQueueTimer = setTimeout(flushStockQueue, 80);
+            } else {
+                scheduleVisiblePrefetch();
+            }
+        }
+
+        function observeCards(cardList) {
+            disconnectCardObserver();
+            if (!state.leflow.connected || !Array.isArray(cardList) || cardList.length === 0) return;
+            if (typeof IntersectionObserver !== 'function') {
+                cardList.slice(0, 20).forEach((card) => queueSkuForStock(card.getAttribute('data-sku')));
+                return;
+            }
+            state.cardObserver = new IntersectionObserver((entries) => {
+                for (let i = 0; i < entries.length; i += 1) {
+                    const entry = entries[i];
+                    if (!entry.isIntersecting) continue;
+                    const sku = entry.target.getAttribute('data-sku');
+                    if (sku) queueSkuForStock(sku);
+                    if (state.cardObserver) state.cardObserver.unobserve(entry.target);
+                }
+            }, { rootMargin: '260px 0px' });
+
+            for (let i = 0; i < cardList.length; i += 1) {
+                const sku = cardList[i].getAttribute('data-sku');
+                if (sku && !state.stockMap[sku]) {
+                    state.cardObserver.observe(cardList[i]);
+                }
+            }
+            scheduleVisiblePrefetch();
+        }
+
         function renderCatalog() {
             if (state.activeCategory === 'all') {
                 state.searchInScope = false;
@@ -1608,8 +2567,15 @@
                 activeSubgroup: state.activeSubgroup,
                 query: state.query,
                 searchInScope: state.searchInScope,
+                onlyWithService: state.onlyWithService,
+                onlyInStock: state.leflow.connected && state.onlyInStock,
+                onlyInHall: state.leflow.connected && state.onlyInHall,
+                sortBy: state.leflow.connected ? state.sortBy : 'default',
+                stockMap: state.stockMap,
                 favoriteSkus: state.favorites
             });
+
+            state.lastVisibleItems = filtered.visibleItems || [];
 
             if (state.activeSubgroup !== 'all' && !filtered.subgroups.includes(state.activeSubgroup)) {
                 state.activeSubgroup = 'all';
@@ -1619,6 +2585,35 @@
             dom.searchClear.hidden = !state.query;
             const kbdEl = dom.searchInput.parentNode ? dom.searchInput.parentNode.querySelector('.hc-search-kbd') : null;
             if (kbdEl) kbdEl.hidden = Boolean(state.query);
+
+            if (dom.filterServiceBtn) {
+                dom.filterServiceBtn.classList.toggle('is-active', state.onlyWithService);
+                dom.filterServiceBtn.setAttribute('aria-pressed', state.onlyWithService ? 'true' : 'false');
+            }
+            if (dom.filterInStockBtn) {
+                dom.filterInStockBtn.classList.toggle('is-active', state.onlyInStock);
+                dom.filterInStockBtn.setAttribute('aria-pressed', state.onlyInStock ? 'true' : 'false');
+            }
+            if (dom.filterHallBtn) {
+                dom.filterHallBtn.classList.toggle('is-active', state.onlyInHall);
+                dom.filterHallBtn.setAttribute('aria-pressed', state.onlyInHall ? 'true' : 'false');
+            }
+            if (dom.sortSelect) {
+                dom.sortSelect.value = state.sortBy;
+            }
+
+            if (dom.searchHint) {
+                const sm = filtered.searchMeta || {};
+                if (sm.isSearchMode && filtered.visibleItems.length > 0 && (sm.flippedQuery || sm.usedFuzzy)) {
+                    dom.searchHint.hidden = false;
+                    dom.searchHint.textContent = sm.flippedQuery
+                        ? 'Показаны результаты для «' + sm.flippedQuery + '» (исправлена раскладка)'
+                        : 'Показаны похожие совпадения с учётом опечаток';
+                } else {
+                    dom.searchHint.hidden = true;
+                    dom.searchHint.textContent = '';
+                }
+            }
 
             if (dom.searchScopeBtn) {
                 const canScope = state.activeCategory !== 'all';
@@ -1644,7 +2639,6 @@
                 }
             }
 
-            // Вкладки категорий (+ Избранное первой)
             while (dom.catTabs.firstChild) dom.catTabs.removeChild(dom.catTabs.firstChild);
 
             const favCnt = filtered.catCounts[Core.FAVORITES_CAT_ID] || 0;
@@ -1679,7 +2673,7 @@
 
             state.catalog.categories.forEach((cat) => {
                 const cnt = filtered.catCounts[cat.id] || 0;
-                if (cnt === 0) return;
+                if (cnt === 0 && state.activeCategory !== cat.id) return;
                 const tab = document.createElement('button');
                 tab.type = 'button';
                 tab.className = 'hc-cat-tab' + ((!filtered.isSearchMode || filtered.searchInScope) && state.activeCategory === cat.id ? ' is-active' : '');
@@ -1692,7 +2686,6 @@
                 dom.catTabs.appendChild(tab);
             });
 
-            // Чипы подгрупп
             while (dom.subChips.firstChild) dom.subChips.removeChild(dom.subChips.firstChild);
             if ((!filtered.isSearchMode || filtered.searchInScope) && filtered.subgroups.length > 1) {
                 dom.subChips.hidden = false;
@@ -1715,10 +2708,10 @@
                 dom.subChips.hidden = true;
             }
 
-            // Основная сетка
             while (dom.main.firstChild) dom.main.removeChild(dom.main.firstChild);
 
             if (filtered.visibleItems.length === 0) {
+                disconnectCardObserver();
                 const empty = document.createElement('div');
                 empty.className = 'hc-empty';
 
@@ -1730,7 +2723,7 @@
                 actionBtn.type = 'button';
                 actionBtn.className = 'hc-btn hc-btn-primary';
 
-                if (state.activeCategory === Core.FAVORITES_CAT_ID && !filtered.isSearchMode) {
+                if (state.activeCategory === Core.FAVORITES_CAT_ID && !filtered.isSearchMode && !state.onlyWithService && !state.onlyInStock && !state.onlyInHall) {
                     t.textContent = 'В избранном пока пусто';
                     s.textContent = 'Нажми на звёздочку на любой карточке товара, чтобы закрепить ходовые позиции в этой вкладке.';
                     actionBtn.textContent = 'Перейти ко всем товарам';
@@ -1752,14 +2745,18 @@
                     });
                 } else {
                     t.textContent = 'Ничего не нашлось';
-                    s.textContent = 'Попробуй другое слово, артикул или сбрось фильтр поиска.';
-                    actionBtn.textContent = 'Сбросить поиск';
+                    s.textContent = 'Попробуй другое слово, артикул или сбрось активные фильтры.';
+                    actionBtn.textContent = 'Сбросить фильтры и поиск';
                     actionBtn.addEventListener('click', () => {
                         state.query = '';
                         dom.searchInput.value = '';
                         state.activeCategory = 'all';
                         state.activeSubgroup = 'all';
                         state.searchInScope = false;
+                        state.onlyWithService = false;
+                        state.onlyInStock = false;
+                        state.onlyInHall = false;
+                        state.sortBy = 'default';
                         renderCatalog();
                     });
                 }
@@ -1772,7 +2769,10 @@
                 return;
             }
 
+            const highlightTokens = (filtered.searchMeta && filtered.searchMeta.highlightTokens) || [];
             const frag = document.createDocumentFragment();
+            const createdCards = [];
+
             filtered.sections.forEach((sec) => {
                 const sectionEl = document.createElement('section');
                 sectionEl.className = 'hc-section';
@@ -1795,16 +2795,14 @@
                 if (sec.isKit && sec.items.length > 0) {
                     const kitBtn = document.createElement('button');
                     kitBtn.type = 'button';
-                    const syncKitLabel = () => {
-                        const allAdded = sec.items.every((it) => (Number(state.selected[it.sku]) || 0) > 0);
-                        kitBtn.className = 'hc-kit-btn' + (allAdded ? ' is-added' : '');
-                        kitBtn.textContent = allAdded ? '✓ В комплекте' : '+ Весь комплект';
-                        kitBtn.title = allAdded ? 'Убрать весь комплект из списка' : 'Добавить весь комплект целиком в список';
-                    };
-                    syncKitLabel();
+                    kitBtn.setAttribute('data-kit-skus', sec.items.map((it) => it.sku).join(','));
+                    const allAdded = sec.items.every((it) => (Number(state.selected[it.sku]) || 0) > 0);
+                    kitBtn.className = 'hc-kit-btn' + (allAdded ? ' is-added' : '');
+                    kitBtn.textContent = allAdded ? '✓ В комплекте' : '+ Весь комплект';
+                    kitBtn.title = allAdded ? 'Убрать весь комплект из списка' : 'Добавить весь комплект целиком в список';
                     kitBtn.addEventListener('click', () => {
-                        const allAdded = sec.items.every((it) => (Number(state.selected[it.sku]) || 0) > 0);
-                        if (allAdded) {
+                        const nowAdded = sec.items.every((it) => (Number(state.selected[it.sku]) || 0) > 0);
+                        if (nowAdded) {
                             sec.items.forEach((it) => {
                                 delete state.selected[it.sku];
                             });
@@ -1818,8 +2816,8 @@
                         }
                         persistSelection();
                         sec.items.forEach((it) => updateCardSelectionState(it.sku));
+                        syncAllKitButtons();
                         renderDock();
-                        syncKitLabel();
                     });
                     rightWrap.appendChild(kitBtn);
                 }
@@ -1831,7 +2829,9 @@
                 const grid = document.createElement('div');
                 grid.className = 'hc-grid';
                 sec.items.forEach((item) => {
-                    grid.appendChild(createCardElement(item));
+                    const cardEl = createCardElement(item, highlightTokens);
+                    createdCards.push(cardEl);
+                    grid.appendChild(cardEl);
                 });
 
                 sectionEl.appendChild(grid);
@@ -1839,6 +2839,7 @@
             });
 
             dom.main.appendChild(frag);
+            observeCards(createdCards);
             renderDock();
         }
 
@@ -1858,6 +2859,7 @@
                 next = 0;
             }
 
+            delete state.pendingSavedSelection[sku];
             if (next > 0) {
                 state.selected[sku] = next;
             } else {
@@ -1866,6 +2868,8 @@
 
             persistSelection();
             updateCardSelectionState(sku);
+            syncAllKitButtons();
+            syncLightboxAddBtn();
             renderDock();
             if (!dom.listModal.hidden) {
                 renderListModalBody();
@@ -1874,10 +2878,13 @@
 
         function clearSelection() {
             const skus = Object.keys(state.selected);
-            if (skus.length === 0) return;
+            if (skus.length === 0 && Object.keys(state.pendingSavedSelection).length === 0) return;
             state.selected = Object.create(null);
+            state.pendingSavedSelection = Object.create(null);
             persistSelection();
             skus.forEach((sku) => updateCardSelectionState(sku));
+            syncAllKitButtons();
+            syncLightboxAddBtn();
             renderDock();
             if (!dom.listModal.hidden) {
                 renderListModalBody();
@@ -1914,18 +2921,84 @@
             });
         }
 
+        function renderLightboxPhoto() {
+            const gallery = state.lightboxGallery;
+            const total = gallery.length;
+            if (total === 0) {
+                dom.lightboxImg.hidden = true;
+                dom.lightboxImgFallback.hidden = false;
+                dom.lightboxPrev.hidden = true;
+                dom.lightboxNext.hidden = true;
+                dom.lightboxCounter.hidden = true;
+                dom.lightboxStrip.hidden = true;
+                return;
+            }
+            if (state.lightboxIndex < 0 || state.lightboxIndex >= total) {
+                state.lightboxIndex = 0;
+            }
+            const src = gallery[state.lightboxIndex];
+            dom.lightboxImgFallback.hidden = true;
+            dom.lightboxImg.hidden = false;
+            dom.lightboxImg.src = src;
+            dom.lightboxImg.alt = dom.lightboxTitle.textContent || 'Фото товара';
+
+            const multi = total > 1;
+            dom.lightboxPrev.hidden = !multi;
+            dom.lightboxNext.hidden = !multi;
+            dom.lightboxCounter.hidden = !multi;
+            if (multi) {
+                dom.lightboxCounter.textContent = (state.lightboxIndex + 1) + ' / ' + total;
+            }
+
+            while (dom.lightboxStrip.firstChild) dom.lightboxStrip.removeChild(dom.lightboxStrip.firstChild);
+            dom.lightboxStrip.hidden = !multi;
+            if (multi) {
+                gallery.forEach((url, idx) => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'hc-lightbox-thumb' + (idx === state.lightboxIndex ? ' is-active' : '');
+                    btn.title = 'Фото ' + (idx + 1);
+                    const im = document.createElement('img');
+                    im.src = url;
+                    im.alt = 'Миниатюра ' + (idx + 1);
+                    btn.appendChild(im);
+                    btn.addEventListener('click', () => {
+                        state.lightboxIndex = idx;
+                        renderLightboxPhoto();
+                    });
+                    dom.lightboxStrip.appendChild(btn);
+                });
+            }
+        }
+
         function openLightbox(sku) {
             const item = state.catalog.itemsBySku[sku];
-            if (!item || !item.imageUrl) return;
+            if (!item) return;
+            const liveImg = state.leflow.connected && state.stockMap[sku]
+                ? Core.sanitizeImageUrl(state.stockMap[sku].imageUrl || '')
+                : '';
+            const gallery = [];
+            if (item.imageUrl) gallery.push(item.imageUrl);
+            if (liveImg && !gallery.includes(liveImg)) gallery.push(liveImg);
+            if (gallery.length === 0) return;
+
+            const mySeq = ++state.lightboxGallerySeq;
             state.lightboxSku = sku;
+            state.lightboxGallery = gallery;
+            state.lightboxIndex = 0;
+
             dom.lightboxSub.textContent = item.catTitle + ' · ' + item.sub;
             dom.lightboxTitle.textContent = item.name;
-            dom.lightboxImg.src = item.imageUrl;
-            dom.lightboxImg.alt = item.name;
-            dom.lightboxNote.textContent = item.note || 'Позиция из справочника проектных товаров';
+            dom.lightboxNote.textContent = item.note || '';
             dom.lightboxNote.hidden = !item.note;
             dom.lightboxSkuBtn.textContent = 'Арт. ' + item.sku;
             syncLightboxFavBtn();
+            syncLightboxAddBtn();
+
+            if (dom.lightboxLiveMeta) {
+                buildLiveMetaElements(item, dom.lightboxLiveMeta);
+            }
+
             const extUrl = buildExtProductUrl(item.sku);
             if (extUrl) {
                 dom.lightboxExtLink.href = extUrl;
@@ -1933,12 +3006,38 @@
             } else {
                 dom.lightboxExtLink.hidden = true;
             }
+
+            renderLightboxPhoto();
             dom.lightboxModal.hidden = false;
+
+            if (state.leflow.connected && !state.leflow.authExpired) {
+                bridgeRequest('FETCH_GALLERY', {
+                    sku,
+                    storeId: state.leflow.storeId,
+                    regionId: state.leflow.regionId,
+                    isOverridden: state.leflow.isOverridden
+                }, 9500).then((res) => {
+                    if (mySeq !== state.lightboxGallerySeq || state.lightboxSku !== sku || dom.lightboxModal.hidden) return;
+                    if (!res || !Array.isArray(res.images) || res.images.length === 0) return;
+                    const merged = gallery.slice();
+                    res.images.forEach((u) => {
+                        const clean = Core.sanitizeImageUrl(u);
+                        if (clean && !merged.includes(clean)) merged.push(clean);
+                    });
+                    if (merged.length > gallery.length) {
+                        state.lightboxGallery = merged;
+                        renderLightboxPhoto();
+                    }
+                });
+            }
         }
 
         function closeLightbox() {
             dom.lightboxModal.hidden = true;
             state.lightboxSku = '';
+            state.lightboxGallery = [];
+            state.lightboxIndex = 0;
+            state.lightboxGallerySeq += 1;
         }
 
         function openListModal() {
@@ -2095,7 +3194,6 @@
             }
         }
 
-        // Применяем CSV-данные из сети или кэша
         function applyCsvText(csvText, sourceLabel) {
             const rows = Core.parseCsv(csvText);
             const nextCatalog = Core.rowsToCatalog(rows, manifest);
@@ -2103,6 +3201,14 @@
                 return false;
             }
             state.catalog = nextCatalog;
+            Object.keys(state.pendingSavedSelection).forEach((sku) => {
+                const item = nextCatalog.itemsBySku[sku];
+                const qty = Number(state.pendingSavedSelection[sku]);
+                if (item && qty > 0) {
+                    state.selected[sku] = Core.roundQty(qty, item.isWeight);
+                    delete state.pendingSavedSelection[sku];
+                }
+            });
             if (state.activeCategory !== 'all' && state.activeCategory !== Core.FAVORITES_CAT_ID && !nextCatalog.categories.some((c) => c.id === state.activeCategory)) {
                 state.activeCategory = 'all';
                 state.activeSubgroup = 'all';
@@ -2189,23 +3295,275 @@
                 });
         }
 
-        // Слушатели событий
+        // ─── Мост к расширению ЛеФлоу ─────────────────────────────────────────
+
+        function bridgeRequest(type, payload, timeoutMs) {
+            const ownOrigin = (root.location && root.location.origin && root.location.origin !== 'null')
+                ? root.location.origin
+                : '*';
+            const reqId = 'hc_' + (++state.leflow.reqSeq);
+            return new Promise((resolve) => {
+                const timer = setTimeout(() => {
+                    state.leflow.pending.delete(reqId);
+                    resolve(null);
+                }, timeoutMs || 8000);
+                state.leflow.pending.set(reqId, (res) => {
+                    clearTimeout(timer);
+                    resolve(res || null);
+                });
+                try {
+                    root.postMessage({
+                        channel: LEFLOW_BRIDGE_CHANNEL,
+                        dir: 'page->ext',
+                        reqId,
+                        type,
+                        payload: payload || {}
+                    }, ownOrigin);
+                } catch (_) {
+                    clearTimeout(timer);
+                    state.leflow.pending.delete(reqId);
+                    resolve(null);
+                }
+            });
+        }
+
+        function renderCityList(queryStr) {
+            if (!dom.leflowCityList) return;
+            while (dom.leflowCityList.firstChild) dom.leflowCityList.removeChild(dom.leflowCityList.firstChild);
+            const q = Core.cleanText(queryStr).toLowerCase();
+            const stores = Array.isArray(state.leflow.stores) ? state.leflow.stores : [];
+            const matched = q
+                ? stores.filter((s) => String(s.storeId).includes(q) || String(s.name || '').toLowerCase().includes(q))
+                : stores;
+            if (matched.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'hc-city-item-num';
+                empty.textContent = 'Магазин не найден';
+                dom.leflowCityList.appendChild(empty);
+                return;
+            }
+            const frag = document.createDocumentFragment();
+            matched.slice(0, 80).forEach((s) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'hc-city-item' + (s.storeId === state.leflow.storeId ? ' is-active' : '');
+                const nameSpan = document.createElement('span');
+                nameSpan.textContent = s.name || ('Магазин №' + s.storeId);
+                const numSpan = document.createElement('span');
+                numSpan.className = 'hc-city-item-num';
+                numSpan.textContent = '№' + s.storeId;
+                btn.appendChild(nameSpan);
+                btn.appendChild(numSpan);
+                btn.addEventListener('click', () => selectBridgeStore(s));
+                frag.appendChild(btn);
+            });
+            dom.leflowCityList.appendChild(frag);
+        }
+
+        function closeCityPopover() {
+            if (!dom.leflowCityPopover) return;
+            state.leflow.cityPopoverOpen = false;
+            dom.leflowCityPopover.hidden = true;
+            dom.leflowCityBtn.setAttribute('aria-expanded', 'false');
+        }
+
+        function openCityPopover() {
+            if (!dom.leflowCityPopover || !state.leflow.connected) return;
+            state.leflow.cityPopoverOpen = true;
+            dom.leflowCityPopover.hidden = false;
+            dom.leflowCityBtn.setAttribute('aria-expanded', 'true');
+            if (dom.leflowCitySearch) {
+                dom.leflowCitySearch.value = '';
+                renderCityList('');
+                dom.leflowCitySearch.focus();
+            }
+        }
+
+        async function loadBridgeCachedStock() {
+            if (!state.leflow.connected) return;
+            const reqStoreId = state.leflow.storeId;
+            const res = await bridgeRequest('GET_CACHED_STOCK', {
+                storeId: state.leflow.storeId,
+                regionId: state.leflow.regionId
+            }, 3500);
+            if (!state.leflow.connected || state.leflow.storeId !== reqStoreId) return;
+            if (res && res.items && typeof res.items === 'object') {
+                Object.keys(res.items).forEach((sku) => {
+                    state.stockMap[sku] = res.items[sku];
+                });
+            }
+            renderCatalog();
+        }
+
+        async function selectBridgeStore(store) {
+            if (!store || !store.storeId) return;
+            closeCityPopover();
+            state.leflow.storeId = String(store.storeId);
+            state.leflow.storeName = String(store.name || ('Магазин №' + store.storeId));
+            state.leflow.regionId = String(store.regionId || '');
+            state.leflow.isOverridden = true;
+            state.leflow.authExpired = false;
+            state.stockMap = Object.create(null);
+            state.stockInFlight.clear();
+            state.stockQueue.clear();
+            safeStorageSet(root.sessionStorage, LEFLOW_STORE_OVERRIDE_KEY, JSON.stringify({
+                storeId: state.leflow.storeId,
+                name: state.leflow.storeName,
+                regionId: state.leflow.regionId
+            }));
+            syncLeflowHeaderUi();
+            await loadBridgeCachedStock();
+        }
+
+        async function connectLeflowBridge() {
+            if (state.leflow.helloInFlight) return;
+            state.leflow.helloInFlight = true;
+            try {
+                const res = await bridgeRequest('HELLO', {}, 1500);
+                if (!res || !res.ok) return;
+                state.leflow.connected = true;
+                state.leflow.version = String(res.version || '');
+                state.leflow.authExpired = false;
+                state.leflow.stores = Array.isArray(res.stores) ? res.stores : [];
+
+                const rawOverride = safeStorageGet(root.sessionStorage, LEFLOW_STORE_OVERRIDE_KEY);
+                let appliedOverride = false;
+                if (rawOverride) {
+                    try {
+                        const ov = JSON.parse(rawOverride);
+                        if (ov && ov.storeId) {
+                            state.leflow.storeId = String(ov.storeId);
+                            state.leflow.storeName = String(ov.name || ('Магазин №' + ov.storeId));
+                            state.leflow.regionId = String(ov.regionId || '');
+                            state.leflow.isOverridden = true;
+                            appliedOverride = true;
+                        }
+                    } catch (_) {}
+                }
+                if (!appliedOverride && res.activeStore && res.activeStore.storeId) {
+                    state.leflow.storeId = String(res.activeStore.storeId);
+                    state.leflow.storeName = String(res.activeStore.name || ('Магазин №' + res.activeStore.storeId));
+                    state.leflow.regionId = String(res.activeStore.regionId || '');
+                    state.leflow.isOverridden = false;
+                }
+                syncLeflowHeaderUi();
+                await loadBridgeCachedStock();
+            } finally {
+                state.leflow.helloInFlight = false;
+            }
+        }
+
+        async function handleCreateMagportalCart() {
+            if (!state.leflow.connected || state.leflow.creatingCart) return;
+            const selectedSkus = Object.keys(state.selected).filter((sku) => state.catalog.itemsBySku[sku] && state.selected[sku] > 0);
+            if (selectedSkus.length === 0) return;
+
+            const tabText = Core.buildClipboardText(state.selected, state.catalog.itemsBySku, 'tab');
+            if (tabText) copyTextToClipboard(tabText).catch(() => {});
+
+            const apiItems = selectedSkus.map((sku) => ({
+                sku,
+                name: state.catalog.itemsBySku[sku].name,
+                amount: state.selected[sku]
+            }));
+
+            state.leflow.creatingCart = true;
+            renderDock();
+            try {
+                const res = await bridgeRequest('CREATE_CART', {
+                    items: apiItems,
+                    storeId: state.leflow.storeId
+                }, 22000);
+                if (res && res.ok) {
+                    closeListModal();
+                    state.selected = Object.create(null);
+                    state.pendingSavedSelection = Object.create(null);
+                    persistSelection();
+                    selectedSkus.forEach((sku) => updateCardSelectionState(sku));
+                    syncAllKitButtons();
+                    syncLightboxAddBtn();
+                    showToast('Корзина открыта в Магпортале (' + apiItems.length + ' поз.)!');
+                } else if (res && res.authExpired) {
+                    state.leflow.authExpired = true;
+                    syncLeflowHeaderUi();
+                    showToast('Войди в Магпортал в соседней вкладке (список скопирован в буфер)', true);
+                } else {
+                    showToast('Не удалось открыть корзину, список скопирован в буфер', true);
+                }
+            } finally {
+                state.leflow.creatingCart = false;
+                renderDock();
+            }
+        }
+
+        function onBridgeMessage(ev) {
+            if (!ev || ev.source !== root) return;
+            const ownOrigin = (root.location && root.location.origin) || '';
+            if (ownOrigin && ownOrigin !== 'null' && ev.origin !== ownOrigin) return;
+            const msg = ev.data;
+            if (!msg || typeof msg !== 'object' || msg.channel !== LEFLOW_BRIDGE_CHANNEL || msg.dir !== 'ext->page') return;
+
+            if (msg.type === 'READY') {
+                if (!state.leflow.connected) {
+                    connectLeflowBridge();
+                }
+                return;
+            }
+            const reqId = String(msg.reqId || '');
+            const cb = state.leflow.pending.get(reqId);
+            if (cb) {
+                state.leflow.pending.delete(reqId);
+                cb(msg);
+            }
+        }
+
+        // ─── Слушатели событий ───────────────────────────────────────────────
         dom.themeBtn.addEventListener('click', () => {
             const curr = document.documentElement.getAttribute('data-theme');
             applyTheme(curr === 'dark' ? 'light' : 'dark');
         });
 
-        dom.refreshBtn.addEventListener('click', () => loadRemoteSheet(true));
+        dom.refreshBtn.addEventListener('click', async () => {
+            loadRemoteSheet(true);
+            if (state.leflow.connected) {
+                state.leflow.authExpired = false;
+                state.stockMap = Object.create(null);
+                state.stockInFlight.clear();
+                state.stockQueue.clear();
+                await bridgeRequest('CLEAR_STORE_CACHE', {
+                    storeId: state.leflow.storeId,
+                    regionId: state.leflow.regionId
+                }, 2500);
+                syncLeflowHeaderUi();
+                renderCatalog();
+            }
+        });
+
+        const applySearchNow = () => {
+            if (state.searchTimer) {
+                clearTimeout(state.searchTimer);
+                state.searchTimer = null;
+            }
+            state.query = dom.searchInput.value || '';
+            renderCatalog();
+        };
 
         dom.searchInput.addEventListener('input', () => {
             if (state.searchTimer) clearTimeout(state.searchTimer);
-            state.searchTimer = setTimeout(() => {
-                state.query = dom.searchInput.value || '';
-                renderCatalog();
-            }, 90);
+            state.searchTimer = setTimeout(applySearchNow, 95);
+        });
+
+        dom.searchInput.addEventListener('keydown', (event) => {
+            if (event && event.key === 'Enter') {
+                applySearchNow();
+            }
         });
 
         dom.searchClear.addEventListener('click', () => {
+            if (state.searchTimer) {
+                clearTimeout(state.searchTimer);
+                state.searchTimer = null;
+            }
             state.query = '';
             dom.searchInput.value = '';
             renderCatalog();
@@ -2221,6 +3579,31 @@
                 state.searchInScope = !state.searchInScope;
                 renderCatalog();
                 dom.searchInput.focus();
+            });
+        }
+
+        if (dom.filterServiceBtn) {
+            dom.filterServiceBtn.addEventListener('click', () => {
+                state.onlyWithService = !state.onlyWithService;
+                renderCatalog();
+            });
+        }
+        if (dom.filterInStockBtn) {
+            dom.filterInStockBtn.addEventListener('click', () => {
+                state.onlyInStock = !state.onlyInStock;
+                renderCatalog();
+            });
+        }
+        if (dom.filterHallBtn) {
+            dom.filterHallBtn.addEventListener('click', () => {
+                state.onlyInHall = !state.onlyInHall;
+                renderCatalog();
+            });
+        }
+        if (dom.sortSelect) {
+            dom.sortSelect.addEventListener('change', () => {
+                state.sortBy = dom.sortSelect.value || 'default';
+                renderCatalog();
             });
         }
 
@@ -2252,6 +3635,9 @@
             if (event.target === dom.listModal) closeListModal();
         });
 
+        if (dom.createCartBtn) dom.createCartBtn.addEventListener('click', handleCreateMagportalCart);
+        if (dom.modalCreateCartBtn) dom.modalCreateCartBtn.addEventListener('click', handleCreateMagportalCart);
+
         dom.copyTabBtn.addEventListener('click', () => handleCopySelection('tab'));
         dom.copySkuBtn.addEventListener('click', () => handleCopySelection('sku'));
         dom.clearListBtn.addEventListener('click', clearSelection);
@@ -2263,13 +3649,32 @@
         dom.lightboxModal.addEventListener('click', (event) => {
             if (event.target === dom.lightboxModal) closeLightbox();
         });
+        dom.lightboxImg.addEventListener('error', () => {
+            dom.lightboxImg.hidden = true;
+            dom.lightboxImgFallback.hidden = false;
+        });
+        dom.lightboxPrev.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (state.lightboxGallery.length <= 1) return;
+            state.lightboxIndex = (state.lightboxIndex - 1 + state.lightboxGallery.length) % state.lightboxGallery.length;
+            renderLightboxPhoto();
+        });
+        dom.lightboxNext.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (state.lightboxGallery.length <= 1) return;
+            state.lightboxIndex = (state.lightboxIndex + 1) % state.lightboxGallery.length;
+            renderLightboxPhoto();
+        });
         dom.lightboxSkuBtn.addEventListener('click', () => {
             if (state.lightboxSku) handleCopySku(state.lightboxSku, dom.lightboxSkuBtn);
         });
         dom.lightboxAddBtn.addEventListener('click', () => {
             if (!state.lightboxSku) return;
-            adjustSelection(state.lightboxSku, 'add');
-            showToast('Позиция ' + state.lightboxSku + ' добавлена в список');
+            const current = Number(state.selected[state.lightboxSku]) || 0;
+            adjustSelection(state.lightboxSku, current > 0 ? 'inc' : 'add');
+            const updatedQty = Number(state.selected[state.lightboxSku]) || 0;
+            const item = state.catalog.itemsBySku[state.lightboxSku];
+            showToast('Позиция ' + state.lightboxSku + ': ' + formatQtyNum(updatedQty) + ' ' + (item ? item.unit : 'шт.'));
         });
         if (dom.lightboxFavBtn) {
             dom.lightboxFavBtn.addEventListener('click', () => {
@@ -2277,12 +3682,60 @@
             });
         }
 
-        root.addEventListener('storage', (event) => {
+        if (dom.leflowCityBtn) {
+            dom.leflowCityBtn.addEventListener('click', (event) => {
+                event.stopPropagation();
+                if (state.leflow.authExpired) {
+                    state.leflow.authExpired = false;
+                    syncLeflowHeaderUi();
+                    renderCatalog();
+                    return;
+                }
+                if (state.leflow.cityPopoverOpen) closeCityPopover();
+                else openCityPopover();
+            });
+        }
+        if (dom.leflowCitySearch) {
+            dom.leflowCitySearch.addEventListener('input', () => {
+                renderCityList(dom.leflowCitySearch.value || '');
+            });
+        }
+
+        const onDocumentOutsideClick = (event) => {
+            if (state.leflow.cityPopoverOpen && dom.leflowWrap && !dom.leflowWrap.contains(event.target)) {
+                closeCityPopover();
+            }
+        };
+        document.addEventListener('click', onDocumentOutsideClick);
+
+        const onStorageFavSync = (event) => {
             if (!event || event.key !== FAVORITES_STORAGE_KEY) return;
             state.favorites = new Set(normalizeFavoriteSkus(event.newValue));
             renderCatalog();
             syncLightboxFavBtn();
-        });
+        };
+        root.addEventListener('storage', onStorageFavSync);
+
+        const onScrollCheck = () => {
+            if (state.scrollTimer) return;
+            state.scrollTimer = setTimeout(() => {
+                state.scrollTimer = null;
+                if (dom.scrollTopBtn) {
+                    const y = root.scrollY || document.documentElement.scrollTop || 0;
+                    dom.scrollTopBtn.hidden = y < 420;
+                }
+            }, 90);
+        };
+        root.addEventListener('scroll', onScrollCheck, { passive: true });
+        if (dom.scrollTopBtn) {
+            dom.scrollTopBtn.addEventListener('click', () => {
+                if (typeof root.scrollTo === 'function') {
+                    root.scrollTo({ top: 0, behavior: 'smooth' });
+                } else {
+                    document.documentElement.scrollTop = 0;
+                }
+            });
+        }
 
         dom.setupCloseBtn.addEventListener('click', closeSetupModal);
         dom.setupModal.addEventListener('click', (event) => {
@@ -2326,16 +3779,23 @@
             }
         });
 
-        document.addEventListener('keydown', (event) => {
+        const onDocKeydown = (event) => {
             if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
                 const tag = event.target && event.target.tagName ? event.target.tagName.toUpperCase() : '';
-                if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+                if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
                     event.preventDefault();
                     dom.searchInput.focus();
                     dom.searchInput.select();
                 }
+            } else if (!dom.lightboxModal.hidden && state.lightboxGallery.length > 1 && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+                event.preventDefault();
+                const dir = event.key === 'ArrowRight' ? 1 : -1;
+                state.lightboxIndex = (state.lightboxIndex + dir + state.lightboxGallery.length) % state.lightboxGallery.length;
+                renderLightboxPhoto();
             } else if (event.key === 'Escape') {
-                if (!dom.setupModal.hidden) {
+                if (state.leflow.cityPopoverOpen) {
+                    closeCityPopover();
+                } else if (!dom.setupModal.hidden) {
                     closeSetupModal();
                 } else if (!dom.lightboxModal.hidden) {
                     closeLightbox();
@@ -2347,11 +3807,33 @@
                     renderCatalog();
                 }
             }
-        });
+        };
+        document.addEventListener('keydown', onDocKeydown);
 
-        // Мгновенный первичный рендер из встроенной базы, затем фоновая проверка Google Таблицы
+        root.addEventListener('message', onBridgeMessage);
+        const onPageHide = () => {
+            disconnectCardObserver();
+            if (state.searchTimer) clearTimeout(state.searchTimer);
+            if (state.stockQueueTimer) clearTimeout(state.stockQueueTimer);
+            if (state.prefetchTimer) clearTimeout(state.prefetchTimer);
+            if (state.scrollTimer) clearTimeout(state.scrollTimer);
+            state.leflow.pending.clear();
+            root.removeEventListener('message', onBridgeMessage);
+            root.removeEventListener('storage', onStorageFavSync);
+            root.removeEventListener('scroll', onScrollCheck);
+            document.removeEventListener('click', onDocumentOutsideClick);
+            document.removeEventListener('keydown', onDocKeydown);
+        };
+        root.addEventListener('pagehide', onPageHide, { once: true });
+
+        // Первичный автономный рендер, фоновая Google Таблица и рукопожатие с ЛеФлоу (если установлен)
         renderCatalog();
         loadRemoteSheet(false);
+        connectLeflowBridge();
+        setTimeout(() => {
+            if (!state.leflow.connected) connectLeflowBridge();
+        }, 650);
+
         if (setupParam === '1' || setupParam === 'true') {
             openSetupModal();
         }
